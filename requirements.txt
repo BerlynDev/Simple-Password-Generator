@@ -1,0 +1,5 @@
+# Runtime dependencies — what the app needs to actually run.
+# Install with:    pip install -r requirements.txt
+
+# Encryption library used by pwgen/storage.py (added in step 3).
+cryptography>=42.0.0

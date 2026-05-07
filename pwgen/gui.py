@@ -1,0 +1,326 @@
+"""
+Tkinter GUI for the password manager.
+
+Run with:  python pg.py gui
+
+The GUI is a thin wrapper around the same backend the CLI uses
+(generator, storage, strength). It contains zero password logic of
+its own — that's the point of the layering.
+
+Known limitation: PBKDF2 (~0.5s) runs on the main thread, so the
+window briefly freezes when unlocking or saving. A real app would
+run that in a background thread and show a spinner.
+"""
+
+import tkinter as tk
+from tkinter import ttk, messagebox, simpledialog, filedialog
+from pathlib import Path
+
+from pwgen.generator import generate, Charset
+from pwgen.storage import (
+    Vault,
+    Entry,
+    WrongMasterPassword,
+    CorruptedVault,
+)
+from pwgen.strength import entropy_for_generated, classify
+
+
+# Same charset names as the CLI, for consistency.
+CHARSET_NAMES = {
+    "alpha":    Charset.ALPHA_ONLY,
+    "alphanum": Charset.LETTERS_DIGITS,
+    "full":     Charset.FULL,
+}
+
+
+# ---------------------------------------------------------------------------
+# unlock flow — runs before the main window appears
+# ---------------------------------------------------------------------------
+
+def _unlock_or_create(vault_path: Path) -> Vault:
+    """
+    Prompt the user to unlock an existing vault, or create a new one if
+    none exists. Returns the unlocked Vault, or exits if the user cancels.
+
+    Uses `simpledialog.askstring(show="*")` — Tkinter's built-in masked
+    input. No need for getpass here because dialogs aren't echoed anywhere.
+    """
+    if not vault_path.exists():
+        if not messagebox.askyesno(
+            "Create vault",
+            f"No vault found at {vault_path}.\nCreate a new one?",
+        ):
+            raise SystemExit
+        pw1 = simpledialog.askstring(
+            "New master password",
+            "Choose a master password.\n"
+            "If you lose it, the vault cannot be recovered.",
+            show="*",
+        )
+        if not pw1:
+            raise SystemExit
+        pw2 = simpledialog.askstring("Confirm", "Type it again:", show="*")
+        if pw1 != pw2:
+            messagebox.showerror("Mismatch", "Passwords don't match.")
+            raise SystemExit
+        vault_path.parent.mkdir(parents=True, exist_ok=True)
+        return Vault.create(vault_path, pw1)
+
+    # Existing vault — try up to 3 times.
+    for _attempt in range(3):
+        pw = simpledialog.askstring(
+            "Unlock vault",
+            f"Master password for {vault_path.name}:",
+            show="*",
+        )
+        if pw is None:                  # user clicked Cancel
+            raise SystemExit
+        try:
+            return Vault.open(vault_path, pw)
+        except WrongMasterPassword:
+            messagebox.showerror("Wrong password", "Try again.")
+        except CorruptedVault as e:
+            messagebox.showerror("Corrupted vault", str(e))
+            raise SystemExit
+
+    messagebox.showerror("Locked out", "Too many wrong attempts.")
+    raise SystemExit
+
+
+# ---------------------------------------------------------------------------
+# main window
+# ---------------------------------------------------------------------------
+
+class App:
+    """
+    The app holds the unlocked vault and renders the main window.
+
+    Each user action (button click) is a method like `_on_generate`,
+    `_on_save_entry`. Tkinter calls them via `command=...` callbacks.
+    """
+
+    def __init__(self, root: tk.Tk, vault: Vault, vault_path: Path):
+        self.root = root
+        self.vault = vault
+        self.vault_path = vault_path
+
+        # State variables — mirror the widgets they're bound to.
+        self.length_var = tk.IntVar(value=20)
+        self.charset_var = tk.StringVar(value="full")
+        self.password_var = tk.StringVar()
+        self.strength_var = tk.StringVar(value="(generate a password)")
+        self.label_var = tk.StringVar()
+        self.username_var = tk.StringVar()
+        self.notes_var = tk.StringVar()
+
+        self._build_ui()
+        self._refresh_entries()
+
+    # --- layout ---
+
+    def _build_ui(self) -> None:
+        self.root.title(f"Password Manager — {self.vault_path}")
+        self.root.geometry("700x600")
+
+        # Use ttk for native-looking widgets.
+        # We use grid inside each LabelFrame, pack between LabelFrames.
+        # That mix-by-container is fine; mixing within one container is not.
+
+        # --- generate section ---
+        gen = ttk.LabelFrame(self.root, text="Generate", padding=8)
+        gen.pack(fill="x", padx=8, pady=4)
+
+        ttk.Label(gen, text="Length:").grid(row=0, column=0, sticky="w")
+        ttk.Spinbox(
+            gen, from_=8, to=128, textvariable=self.length_var, width=5,
+        ).grid(row=0, column=1, padx=4)
+
+        ttk.Label(gen, text="Charset:").grid(row=0, column=2, padx=(12, 0))
+        ttk.Combobox(
+            gen,
+            values=list(CHARSET_NAMES),
+            textvariable=self.charset_var,
+            state="readonly",
+            width=10,
+        ).grid(row=0, column=3, padx=4)
+
+        ttk.Button(gen, text="Generate", command=self._on_generate).grid(
+            row=0, column=4, padx=(12, 0),
+        )
+
+        ttk.Label(gen, text="Password:").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        ttk.Entry(
+            gen, textvariable=self.password_var, width=50, font=("Courier", 10),
+        ).grid(row=1, column=1, columnspan=3, sticky="we", pady=(8, 0))
+        ttk.Button(gen, text="Copy", command=self._on_copy).grid(
+            row=1, column=4, padx=(12, 0), pady=(8, 0),
+        )
+
+        ttk.Label(gen, textvariable=self.strength_var, foreground="gray").grid(
+            row=2, column=0, columnspan=5, sticky="w", pady=(4, 0),
+        )
+
+        # --- save-entry section ---
+        save = ttk.LabelFrame(self.root, text="Save to vault", padding=8)
+        save.pack(fill="x", padx=8, pady=4)
+
+        for i, (text, var) in enumerate([
+            ("Label:",    self.label_var),
+            ("Username:", self.username_var),
+            ("Notes:",    self.notes_var),
+        ]):
+            ttk.Label(save, text=text).grid(row=i, column=0, sticky="w", pady=2)
+            ttk.Entry(save, textvariable=var, width=50).grid(
+                row=i, column=1, sticky="we", padx=4, pady=2,
+            )
+        save.columnconfigure(1, weight=1)
+        ttk.Button(save, text="Save", command=self._on_save_entry).grid(
+            row=3, column=1, sticky="e", pady=(4, 0),
+        )
+
+        # --- entries list ---
+        listf = ttk.LabelFrame(self.root, text="Stored entries", padding=8)
+        listf.pack(fill="both", expand=True, padx=8, pady=4)
+
+        # Treeview = a multi-column list with selection.
+        cols = ("label", "username", "length", "created")
+        self.tree = ttk.Treeview(listf, columns=cols, show="headings", height=10)
+        for c, w in zip(cols, (160, 160, 60, 200)):
+            self.tree.heading(c, text=c.capitalize())
+            self.tree.column(c, width=w, anchor="w")
+        self.tree.pack(fill="both", expand=True)
+
+        btns = ttk.Frame(listf)
+        btns.pack(fill="x", pady=(6, 0))
+        ttk.Button(btns, text="Show password", command=self._on_show).pack(side="left")
+        ttk.Button(btns, text="Remove",        command=self._on_remove).pack(side="left", padx=4)
+        ttk.Button(btns, text="Export…",       command=self._on_export).pack(side="right")
+
+    # --- actions (callbacks fired by buttons) ---
+
+    def _on_generate(self) -> None:
+        try:
+            charset = CHARSET_NAMES[self.charset_var.get()]
+            length = int(self.length_var.get())
+            pw = generate(length, charset)
+            bits = entropy_for_generated(length, charset)
+            self.password_var.set(pw)
+            self.strength_var.set(f"{bits:.1f} bits — {classify(bits).value}")
+        except ValueError as e:
+            messagebox.showerror("Invalid input", str(e))
+
+    def _on_copy(self) -> None:
+        pw = self.password_var.get()
+        if not pw:
+            return
+        # Tkinter has a built-in clipboard — no third-party deps.
+        self.root.clipboard_clear()
+        self.root.clipboard_append(pw)
+
+    def _on_save_entry(self) -> None:
+        label = self.label_var.get().strip()
+        password = self.password_var.get()
+        if not label:
+            messagebox.showerror("Missing label", "Enter a label first.")
+            return
+        if not password:
+            messagebox.showerror("Missing password", "Generate a password first.")
+            return
+        self.vault.add(Entry(
+            label=label,
+            username=self.username_var.get(),
+            password=password,
+            notes=self.notes_var.get(),
+        ))
+        self.vault.save()
+        # Clear the input fields so the next entry starts blank.
+        self.label_var.set("")
+        self.username_var.set("")
+        self.notes_var.set("")
+        self._refresh_entries()
+
+    def _on_show(self) -> None:
+        entry = self._selected_entry()
+        if entry is None:
+            return
+        # Use a messagebox to display, and copy to clipboard for convenience.
+        self.root.clipboard_clear()
+        self.root.clipboard_append(entry.password)
+        messagebox.showinfo(
+            f"Password for {entry.label}",
+            f"{entry.password}\n\n(also copied to clipboard)",
+        )
+
+    def _on_remove(self) -> None:
+        entry = self._selected_entry()
+        if entry is None:
+            return
+        if not messagebox.askyesno("Confirm", f"Remove '{entry.label}'?"):
+            return
+        self.vault.remove(entry.label)
+        self.vault.save()
+        self._refresh_entries()
+
+    def _on_export(self) -> None:
+        # Plaintext export is dangerous — make the user confirm.
+        if not messagebox.askyesno(
+            "Export plaintext?",
+            "This writes ALL passwords UNENCRYPTED to a file on disk. "
+            "Anyone with read access to that file will see them.\n\n"
+            "Continue?",
+        ):
+            return
+        path = filedialog.asksaveasfilename(
+            defaultextension=".txt",
+            filetypes=[("Text", "*.txt"), ("CSV", "*.csv")],
+            initialfile="passwords-export.txt",
+        )
+        if not path:
+            return
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("label\tusername\tpassword\tnotes\tcreated\n")
+            for e in self.vault.list_all():
+                f.write(f"{e.label}\t{e.username}\t{e.password}\t{e.notes}\t{e.created_at}\n")
+        messagebox.showinfo("Exported", f"Wrote {len(self.vault.list_all())} entries to:\n{path}")
+
+    # --- helpers ---
+
+    def _selected_entry(self) -> Entry | None:
+        """Return the Entry object behind the currently-selected tree row, or None."""
+        selection = self.tree.selection()
+        if not selection:
+            messagebox.showinfo("Nothing selected", "Pick a row first.")
+            return None
+        # We stored the entry's index in the tree row's iid (item id).
+        idx = int(selection[0])
+        return self.vault.list_all()[idx]
+
+    def _refresh_entries(self) -> None:
+        """Rebuild the tree from the vault's current entries."""
+        # Clear all existing rows.
+        for row in self.tree.get_children():
+            self.tree.delete(row)
+        # Insert each entry. iid=str(idx) lets us recover the index on selection.
+        for idx, e in enumerate(self.vault.list_all()):
+            self.tree.insert(
+                "", "end", iid=str(idx),
+                values=(e.label, e.username, e.length, e.created_at),
+            )
+
+
+# ---------------------------------------------------------------------------
+# entry point
+# ---------------------------------------------------------------------------
+
+def run(vault_path: Path) -> None:
+    """Open the unlock flow, then launch the main window."""
+    # Tk() must exist before any dialogs — even simpledialog needs a root.
+    root = tk.Tk()
+    root.withdraw()  # hide the empty window during the unlock dialogs
+
+    vault = _unlock_or_create(vault_path)
+
+    root.deiconify()
+    App(root, vault, vault_path)
+    root.mainloop()
