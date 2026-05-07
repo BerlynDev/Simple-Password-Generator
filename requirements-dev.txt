@@ -1,0 +1,5 @@
+# Development dependencies — only needed for running tests, not for using the app.
+# Install with:    pip install -r requirements-dev.txt
+# (This file does NOT include runtime deps; install both during development.)
+
+pytest>=8.0.0

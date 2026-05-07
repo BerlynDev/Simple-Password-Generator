@@ -210,3 +210,10 @@ __marimo__/
 savedpws.csv
 SavedPws.csv
 *.csv
+
+# Encrypted vault and any local copies — never commit these.
+# The default vault lives outside the repo (~/.pwgen/vault.json), but
+# this catches accidental local paths like ./vault.json.
+.pwgen/
+vault.json
+*.vault.json
