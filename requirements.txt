@@ -1,5 +1,6 @@
 # Runtime dependencies — what the app needs to actually run.
 # Install with:    pip install -r requirements.txt
 
-# Encryption library used by pwgen/storage.py (added in step 3).
-cryptography>=42.0.0
+# Encryption library used by pwgen/storage.py. 44.0 is the first
+# release with Argon2id.
+cryptography>=44.0.0
