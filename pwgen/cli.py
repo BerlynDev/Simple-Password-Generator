@@ -24,6 +24,7 @@ from pwgen.generator import (
     generate_passphrase,
 )
 from pwgen.importers import BrowserCsvError, parse_browser_csv, plan_import
+from pwgen.keepass import export_kdbx
 from pwgen.storage import (
     CorruptedVault,
     Entry,
@@ -493,6 +494,36 @@ def cmd_import_browser(args: argparse.Namespace) -> None:
     )
 
 
+def cmd_export_keepass(args: argparse.Namespace) -> None:
+    """
+    Write every entry to a KeePass (.kdbx) file, e.g. to use them on a
+    phone with KeePassDX.
+    """
+    # Checked before unlocking: overwriting a file by accident (maybe an
+    # existing KeePass database) would lose whatever it held.
+    if args.file.exists() and not args.force:
+        raise SystemExit(f"error: {args.file} already exists (use --force to overwrite it)")
+
+    v = _open_vault(args)
+    password = _read_secret(
+        "Password for the KeePass file (may be your master password): ", confirm=True,
+    )
+    if looks_weak(password):
+        print(
+            "warning: this password looks weak, and it protects a copy of "
+            "every password you have.",
+            file=sys.stderr,
+        )
+    entries = v.list_all()
+    export_kdbx(args.file, entries, password)
+    print(
+        f"Exported {len(entries)} password(s) to {args.file}. Open it with "
+        "KeePassDX (Android), KeePassXC or KeePass. It's encrypted, so it's "
+        "fine to sync, but it won't update when this vault changes.",
+        file=sys.stderr,
+    )
+
+
 # ---------------------------------------------------------------------------
 # parser
 # ---------------------------------------------------------------------------
@@ -606,6 +637,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s.add_argument("csv", type=Path, help="The exported CSV file")
     s.set_defaults(func=cmd_import_browser)
+
+    # export-keepass
+    s = sub.add_parser(
+        "export-keepass",
+        help="Export all entries to a KeePass (.kdbx) file, e.g. for KeePassDX on Android",
+    )
+    s.add_argument("file", type=Path, help="The .kdbx file to create")
+    s.add_argument("--force", action="store_true", help="Overwrite the file if it exists")
+    s.set_defaults(func=cmd_export_keepass)
 
     # gui
     s = sub.add_parser("gui", help="Launch the Tkinter GUI")

@@ -8,3 +8,5 @@ pytest>=8.0.0
 # green build red without any code change. Bump these on purpose.
 ruff==0.17.6
 mypy==2.4.1
+# Independent KDBX reader: the tests open every KeePass export with it.
+pykeepass==4.2.0

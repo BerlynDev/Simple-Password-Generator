@@ -32,6 +32,7 @@ from pwgen.generator import (
     generate_passphrase,
 )
 from pwgen.importers import BrowserCsvError, parse_browser_csv, plan_import
+from pwgen.keepass import export_kdbx
 from pwgen.session import AUTO_LOCK_MINUTES, IdleTimer, filter_entries
 from pwgen.storage import (
     CorruptedVault,
@@ -273,6 +274,10 @@ class App:
         vault_menu.add_separator()
         vault_menu.add_command(
             label="Change master password…", command=self._on_change_master,
+        )
+        vault_menu.add_separator()
+        vault_menu.add_command(
+            label="Export to KeePass (.kdbx)…", command=self._on_export_keepass,
         )
         menubar.add_cascade(label="Vault", menu=vault_menu)
         self.root.config(menu=menubar)
@@ -567,6 +572,56 @@ class App:
         self.status_var.set("Master password changed.")
         messagebox.showinfo(
             "Done", "Master password changed. The old one no longer opens this vault.",
+        )
+
+    def _on_export_keepass(self) -> None:
+        """Write every entry to a KeePass file, e.g. for KeePassDX on Android."""
+        path = filedialog.asksaveasfilename(
+            title="Export to KeePass",
+            defaultextension=".kdbx",
+            filetypes=[("KeePass database", "*.kdbx")],
+            initialfile="passwords.kdbx",
+        )
+        if not path:
+            return
+        password = simpledialog.askstring(
+            "Export to KeePass",
+            "Password for the KeePass file.\n"
+            "You can reuse your master password. You'll need it to open the file.",
+            show="*", parent=self.root,
+        )
+        if not password:                            # Cancel or empty
+            return
+        again = simpledialog.askstring(
+            "Export to KeePass", "Type the password again:", show="*", parent=self.root,
+        )
+        if again is None:
+            return
+        if password != again:
+            messagebox.showerror("Mismatch", "The passwords don't match. Nothing exported.")
+            return
+        if looks_weak(password) and not messagebox.askyesno(
+            "Weak password",
+            "This password looks weak, and the file holds a copy of every "
+            "password you have.\n\nUse it anyway?",
+            icon="warning",
+        ):
+            return
+
+        entries = self.vault.list_all()
+        try:
+            with busy_cursor(self.root):
+                export_kdbx(Path(path), entries, password)
+        except OSError as e:
+            messagebox.showerror("Export failed", f"Couldn't write the file:\n{e}")
+            return
+        self.status_var.set(f"Exported {len(entries)} password(s) to KeePass.")
+        messagebox.showinfo(
+            "Exported",
+            f"Exported {len(entries)} password(s) to:\n{path}\n\n"
+            "Open it with KeePassDX (Android), KeePassXC or KeePass. It's "
+            "encrypted, so it's fine to sync, but it won't update when this "
+            "vault changes: export again after making changes.",
         )
 
     def _on_export(self) -> None:
