@@ -20,6 +20,7 @@ from pwgen.generator import Charset, generate
 from pwgen.storage import (
     CorruptedVault,
     Entry,
+    NothingToChange,
     Vault,
     WrongMasterPassword,
 )
@@ -202,7 +203,10 @@ class App:
         btns = ttk.Frame(listf)
         btns.pack(fill="x", pady=(6, 0))
         ttk.Button(btns, text="Show password", command=self._on_show).pack(side="left")
-        ttk.Button(btns, text="Remove",        command=self._on_remove).pack(side="left", padx=4)
+        ttk.Button(btns, text="Edit…",         command=self._on_edit).pack(side="left", padx=4)
+        ttk.Button(btns, text="Remove",        command=self._on_remove).pack(side="left")
+        # Double-clicking a row is the shortcut for Edit.
+        self.tree.bind("<Double-1>", self._on_edit)
         ttk.Button(btns, text="Export…",       command=self._on_export).pack(side="right")
 
         # --- status bar ---
@@ -262,6 +266,14 @@ class App:
             f"{entry.password}\n\n(also copied to clipboard — "
             f"cleared automatically in {CLIPBOARD_CLEAR_SECONDS} s)",
         )
+
+    def _on_edit(self, _event: object = None) -> None:
+        """Open the edit dialog for the selected row (button or double-click)."""
+        entry = self._selected_entry()
+        if entry is None:
+            return
+        index = int(self.tree.selection()[0])
+        EditDialog(self, index, entry)
 
     def _on_remove(self) -> None:
         entry = self._selected_entry()
@@ -370,6 +382,116 @@ class App:
                 "", "end", iid=str(idx),
                 values=(e.label, e.username, e.length, e.created_at),
             )
+
+
+# ---------------------------------------------------------------------------
+# edit dialog
+# ---------------------------------------------------------------------------
+
+class EditDialog:
+    """
+    Modal window to change one entry's label, username, password and notes.
+
+    "Modal" = while it's open, the main window ignores clicks (grab_set),
+    so the user can't e.g. remove the very entry being edited.
+    """
+
+    def __init__(self, app: App, index: int, entry: Entry):
+        self.app = app
+        self.index = index
+
+        self.win = tk.Toplevel(app.root)
+        self.win.title(f"Edit '{entry.label}'")
+        self.win.transient(app.root)    # stays on top of the main window
+        self.win.resizable(False, False)
+
+        self.label_var = tk.StringVar(value=entry.label)
+        self.username_var = tk.StringVar(value=entry.username)
+        self.password_var = tk.StringVar(value=entry.password)
+        self.notes_var = tk.StringVar(value=entry.notes)
+        self.show_var = tk.BooleanVar(value=False)
+
+        self._build()
+
+        # Enter saves, Escape cancels — what users expect from a dialog.
+        self.win.bind("<Return>", lambda _e: self._on_save())
+        self.win.bind("<Escape>", lambda _e: self.win.destroy())
+        self.win.grab_set()
+        self.label_entry.focus_set()
+
+    def _build(self) -> None:
+        f = ttk.Frame(self.win, padding=12)
+        f.pack(fill="both", expand=True)
+
+        ttk.Label(f, text="Label:").grid(row=0, column=0, sticky="w", pady=2)
+        self.label_entry = ttk.Entry(f, textvariable=self.label_var, width=40)
+        self.label_entry.grid(row=0, column=1, columnspan=2, sticky="we", pady=2)
+
+        ttk.Label(f, text="Username:").grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Entry(f, textvariable=self.username_var, width=40).grid(
+            row=1, column=1, columnspan=2, sticky="we", pady=2,
+        )
+
+        # Password is masked by default — someone may be looking at the screen.
+        ttk.Label(f, text="Password:").grid(row=2, column=0, sticky="w", pady=2)
+        self.password_entry = ttk.Entry(
+            f, textvariable=self.password_var, width=40, show="*", font=("Courier", 10),
+        )
+        self.password_entry.grid(row=2, column=1, columnspan=2, sticky="we", pady=2)
+        ttk.Checkbutton(
+            f, text="Show", variable=self.show_var, command=self._toggle_show,
+        ).grid(row=3, column=1, sticky="w")
+        ttk.Button(f, text="Generate new", command=self._on_generate).grid(
+            row=3, column=2, sticky="e",
+        )
+
+        ttk.Label(f, text="Notes:").grid(row=4, column=0, sticky="w", pady=2)
+        ttk.Entry(f, textvariable=self.notes_var, width=40).grid(
+            row=4, column=1, columnspan=2, sticky="we", pady=2,
+        )
+
+        btns = ttk.Frame(f)
+        btns.grid(row=5, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        ttk.Button(btns, text="Cancel", command=self.win.destroy).pack(side="right")
+        ttk.Button(btns, text="Save", command=self._on_save).pack(side="right", padx=4)
+
+    def _toggle_show(self) -> None:
+        self.password_entry.configure(show="" if self.show_var.get() else "*")
+
+    def _on_generate(self) -> None:
+        """New password using the length/charset chosen in the main window."""
+        try:
+            charset = CHARSET_NAMES[self.app.charset_var.get()]
+            length = int(self.app.length_var.get())
+            self.password_var.set(generate(length, charset))
+        except (ValueError, tk.TclError) as e:
+            messagebox.showerror("Invalid input", str(e), parent=self.win)
+            return
+        # Reveal it: the user just asked for a new one and will want to see it.
+        self.show_var.set(True)
+        self._toggle_show()
+
+    def _on_save(self) -> None:
+        try:
+            self.app.vault.update_at(
+                self.index,
+                label=self.label_var.get(),
+                username=self.username_var.get(),
+                password=self.password_var.get(),
+                notes=self.notes_var.get(),
+            )
+        except NothingToChange:
+            self.win.destroy()          # Save with no edits = just close
+            return
+        except ValueError as e:         # e.g. empty label or password
+            messagebox.showerror("Can't save", str(e), parent=self.win)
+            return
+        self.app.vault.save()
+        self.app._refresh_entries()
+        # Keep the edited row selected so the user sees what changed.
+        self.app.tree.selection_set(str(self.index))
+        self.app.status_var.set("Entry updated.")
+        self.win.destroy()
 
 
 # ---------------------------------------------------------------------------

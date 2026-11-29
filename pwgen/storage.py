@@ -21,7 +21,7 @@ import base64
 import json
 import os
 import secrets
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -54,7 +54,16 @@ class CorruptedVault(VaultError):
     """The vault file isn't structured the way we expect."""
 
 
+class NothingToChange(ValueError):
+    """update_at() was called with values identical to the current ones."""
+
+
 # --- data model -----------------------------------------------------------
+
+def _now_iso() -> str:
+    """Current time as ISO-8601 UTC, e.g. "2026-05-07T14:23:11.123456+00:00"."""
+    return datetime.now(UTC).isoformat()
+
 
 @dataclass
 class Entry:
@@ -69,8 +78,12 @@ class Entry:
     username: str = ""
     notes: str = ""
     created_at: str = field(              # ISO-8601 UTC, e.g. "2026-05-07T14:23:11+00:00"
-        default_factory=lambda: datetime.now(UTC).isoformat()
+        default_factory=_now_iso
     )
+    # ISO-8601 UTC of the last edit, "" if never edited. Has a default so
+    # vaults written before this field existed still load: Entry(**row)
+    # just fills it in.
+    updated_at: str = ""
 
     @property
     def length(self) -> int:
@@ -213,6 +226,60 @@ class Vault:
         if not 0 <= index < len(self._entries):
             raise IndexError(f"no entry at index {index}")
         return self._entries.pop(index)
+
+    def update_at(
+        self,
+        index: int,
+        *,
+        label: str | None = None,
+        username: str | None = None,
+        password: str | None = None,
+        notes: str | None = None,
+    ) -> Entry:
+        """
+        Change some fields of the entry at `index` (its position in list_all()).
+
+        Only the fields you pass are changed; `None` means "leave as is".
+        (We can't use "" for that, because "" is a valid new value — e.g.
+        clearing the notes.) `created_at` is kept and `updated_at` is set.
+
+        Like add(), this doesn't write to disk until save() is called.
+
+        Raises:
+            IndexError: if `index` is out of range.
+            ValueError: if the new label or password is empty.
+            NothingToChange: if every given value equals the current one.
+        """
+        if not 0 <= index < len(self._entries):
+            raise IndexError(f"no entry at index {index}")
+        entry = self._entries[index]
+
+        if label is not None:
+            label = label.strip()
+            if not label:
+                raise ValueError("label cannot be empty")
+        if password is not None and not password:
+            raise ValueError("password cannot be empty")
+
+        changes = {
+            name: value
+            for name, value in (
+                ("label", label),
+                ("username", username),
+                ("password", password),
+                ("notes", notes),
+            )
+            if value is not None and value != getattr(entry, name)
+        }
+        if not changes:
+            raise NothingToChange("nothing to change")
+
+        # dataclasses.replace() builds a NEW Entry instead of mutating the old
+        # one. Any caller still holding the old object (e.g. a GUI dialog)
+        # sees a consistent before-snapshot rather than a half-updated one.
+        updated = replace(entry, **changes, updated_at=_now_iso())
+        self._entries[index] = updated
+        return updated
 
     def find(self, label_substring: str) -> list[Entry]:
         """Case-insensitive substring search on label."""

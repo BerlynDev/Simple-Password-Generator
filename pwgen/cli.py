@@ -34,6 +34,10 @@ CHARSET_NAMES = {
     "full":     Charset.FULL,
 }
 
+# Defaults for generated passwords (add, gen, edit --generate).
+DEFAULT_LENGTH = 20
+DEFAULT_CHARSET = "full"
+
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -150,7 +154,68 @@ def cmd_get(args: argparse.Namespace) -> None:
         if e.notes:
             print(f"notes   : {e.notes}")
         print(f"created : {e.created_at}")
+        if e.updated_at:
+            print(f"updated : {e.updated_at}")
         print()
+
+
+def cmd_edit(args: argparse.Namespace) -> None:
+    """
+    Change fields of the entry with an EXACT matching label.
+
+    Only the flags you pass are changed. The new password, if any, comes
+    from a hidden prompt (--password) or is generated (--generate) — never
+    from the command line.
+    """
+    # Check the flags BEFORE the slow master-password unlock, so mistakes
+    # fail instantly.
+    if (args.length is not None or args.charset is not None) and not args.generate:
+        raise SystemExit("error: --length/--charset only apply together with --generate")
+    if not any([
+        args.new_label is not None, args.username is not None,
+        args.notes is not None, args.password, args.generate,
+    ]):
+        raise SystemExit(
+            "error: nothing to change "
+            "(use --new-label, --username, --notes, --password or --generate)"
+        )
+
+    v = _open_vault(args)
+    indexes = [i for i, e in enumerate(v.list_all()) if e.label == args.label]
+    if not indexes:
+        raise SystemExit(f"error: no entry with label '{args.label}'")
+    if len(indexes) > 1:
+        # Editing "one of them" at random would be worse than refusing.
+        raise SystemExit(
+            f"error: {len(indexes)} entries are labelled '{args.label}'; "
+            "edit them in the GUI, or remove the duplicates first"
+        )
+
+    new_password: str | None = None
+    if args.password:
+        new_password = _read_secret(f"New password for '{args.label}': ", confirm=True)
+    elif args.generate:
+        new_password = generate(
+            args.length or DEFAULT_LENGTH,
+            CHARSET_NAMES[args.charset or DEFAULT_CHARSET],
+        )
+
+    try:
+        updated = v.update_at(
+            indexes[0],
+            label=args.new_label,
+            username=args.username,
+            password=new_password,
+            notes=args.notes,
+        )
+    except ValueError as e:     # empty label, or values identical to current
+        raise SystemExit(f"error: {e}") from None
+    v.save()
+
+    print(f"Updated '{updated.label}'.", file=sys.stderr)
+    if args.generate:
+        # Same convention as `add`: a generated password goes to stdout.
+        print(new_password)
 
 
 def cmd_remove(args: argparse.Namespace) -> None:
@@ -231,8 +296,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("add", help="Add a new entry (generates a password)")
     s.add_argument("label", help="A name for this entry, e.g. 'github'")
     s.add_argument("--username", help="Username for this account")
-    s.add_argument("--length", type=_length, default=20)
-    s.add_argument("--charset", choices=list(CHARSET_NAMES), default="full")
+    s.add_argument("--length", type=_length, default=DEFAULT_LENGTH)
+    s.add_argument("--charset", choices=list(CHARSET_NAMES), default=DEFAULT_CHARSET)
     s.add_argument(
         "--password",
         action="store_true",
@@ -240,6 +305,36 @@ def build_parser() -> argparse.ArgumentParser:
     )
     s.add_argument("--notes")
     s.set_defaults(func=cmd_add)
+
+    # edit
+    s = sub.add_parser(
+        "edit",
+        help="Change an entry (exact label match); only the given fields change",
+    )
+    s.add_argument("label", help="Current label of the entry")
+    s.add_argument("--new-label", help="Rename the entry")
+    s.add_argument("--username", help="New username ('' to clear)")
+    s.add_argument("--notes", help="New notes ('' to clear)")
+    pw = s.add_mutually_exclusive_group()
+    pw.add_argument(
+        "--password",
+        action="store_true",
+        help="Type a new password (hidden prompt)",
+    )
+    pw.add_argument(
+        "--generate",
+        action="store_true",
+        help="Replace the password with a newly generated one",
+    )
+    s.add_argument(
+        "--length", type=_length,
+        help=f"With --generate (default: {DEFAULT_LENGTH})",
+    )
+    s.add_argument(
+        "--charset", choices=list(CHARSET_NAMES),
+        help=f"With --generate (default: {DEFAULT_CHARSET})",
+    )
+    s.set_defaults(func=cmd_edit)
 
     # list
     s = sub.add_parser("list", help="List entries (passwords NOT shown)")
@@ -257,8 +352,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     # gen
     s = sub.add_parser("gen", help="Generate a password without saving it")
-    s.add_argument("--length", type=_length, default=20)
-    s.add_argument("--charset", choices=list(CHARSET_NAMES), default="full")
+    s.add_argument("--length", type=_length, default=DEFAULT_LENGTH)
+    s.add_argument("--charset", choices=list(CHARSET_NAMES), default=DEFAULT_CHARSET)
     s.add_argument(
         "--show-strength",
         action="store_true",

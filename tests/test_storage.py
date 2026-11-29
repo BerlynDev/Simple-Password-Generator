@@ -15,11 +15,13 @@ import json
 from pathlib import Path
 
 import pytest
+from cryptography.fernet import Fernet
 
 from pwgen import storage
 from pwgen.storage import (
     CorruptedVault,
     Entry,
+    NothingToChange,
     Vault,
     VaultError,
     WrongMasterPassword,
@@ -230,3 +232,82 @@ def test_save_fsyncs_before_replacing(
     Vault.create(tmp_path / "v.json", MASTER)
 
     assert calls[:2] == ["fsync", "replace"]
+
+
+# --- editing --------------------------------------------------------------
+
+def test_update_at_changes_only_given_fields(tmp_path: Path):
+    path = tmp_path / "v.json"
+    v = Vault.create(path, MASTER)
+    v.add(Entry(label="github", username="me", password="old", notes="n"))
+    created = v.list_all()[0].created_at
+
+    updated = v.update_at(0, password="new", notes="")   # "" clears notes
+    v.save()
+
+    assert updated.password == "new"
+    assert updated.notes == ""
+    assert updated.username == "me"          # untouched (None = leave as is)
+    assert updated.label == "github"
+    assert updated.created_at == created     # creation time is kept
+    assert updated.updated_at > created      # ISO-8601 strings sort by time
+
+    # And it survives a round trip through the encrypted file.
+    assert Vault.open(path, MASTER).list_all()[0] == updated
+
+
+def test_update_at_edits_only_the_given_index(tmp_path: Path):
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    v.add(Entry(label="dup", password="a"))
+    v.add(Entry(label="dup", password="b"))
+    v.update_at(1, password="B")
+    assert [e.password for e in v.list_all()] == ["a", "B"]
+
+
+def test_update_at_strips_label(tmp_path: Path):
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    v.add(Entry(label="x", password="p"))
+    assert v.update_at(0, label="  renamed  ").label == "renamed"
+
+
+@pytest.mark.parametrize("kwargs", [{"label": "   "}, {"password": ""}])
+def test_update_at_rejects_empty_label_or_password(tmp_path: Path, kwargs: dict):
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    v.add(Entry(label="x", password="p"))
+    before = v.list_all()[0]
+    with pytest.raises(ValueError):
+        v.update_at(0, **kwargs)
+    assert v.list_all()[0] == before          # nothing changed
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"label": "x", "password": "p"}])
+def test_update_at_with_no_real_change_raises(tmp_path: Path, kwargs: dict):
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    v.add(Entry(label="x", password="p"))
+    with pytest.raises(NothingToChange):
+        v.update_at(0, **kwargs)
+    assert v.list_all()[0].updated_at == ""
+
+
+def test_update_at_out_of_range_raises(tmp_path: Path):
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    with pytest.raises(IndexError):
+        v.update_at(0, password="x")
+
+
+def test_vault_from_before_updated_at_existed_still_opens(tmp_path: Path):
+    # Simulate an old vault: an entry saved without the `updated_at` key.
+    path = tmp_path / "v.json"
+    v = Vault.create(path, MASTER)
+    old_row = {
+        "label": "old", "password": "p", "username": "", "notes": "",
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }
+    plaintext = json.dumps({"entries": [old_row]}).encode()
+    envelope = json.loads(path.read_text())
+    envelope["ciphertext"] = Fernet(v._key).encrypt(plaintext).decode()
+    path.write_text(json.dumps(envelope))
+
+    entry = Vault.open(path, MASTER).list_all()[0]
+    assert entry.label == "old"
+    assert entry.updated_at == ""

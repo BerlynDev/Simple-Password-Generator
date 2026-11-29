@@ -77,9 +77,10 @@ python pg.py init
 python pg.py add github --username me --length 20
 python pg.py list
 python pg.py get github
+python pg.py edit github --generate      # rotate the password
 ```
 
-Or use the GUI for the same flow:
+Or use the GUI for the same flow (double-click a row to edit it):
 
 ```
 python pg.py gui
@@ -96,6 +97,7 @@ The vault lives at `~/.pwgen/vault.json` by default. Override with
 | `add <label>`     | Generate a password and store it under `<label>`. Add `--password` to type your own instead (hidden prompt) |
 | `list`            | Show all entries (passwords are NOT printed)              |
 | `get <label>`     | Show the password for entries matching `<label>`          |
+| `edit <label>`    | Change an entry (exact label match). Only the flags you pass change: `--new-label`, `--username`, `--notes`, and either `--password` (hidden prompt) or `--generate` |
 | `remove <label>`  | Delete entries with an exact label match                  |
 | `gen`             | Generate a password, do not save                          |
 | `import-csv <f>`  | Import the legacy `SavedPws.csv` format (one pw per line) |
@@ -116,7 +118,9 @@ Run `python pg.py <command> --help` for full flag reference.
 ```
 
 The `ciphertext` decrypts to JSON of the form `{"entries": [...]}` where
-each entry has `label`, `username`, `password`, `notes`, `created_at`.
+each entry has `label`, `username`, `password`, `notes`, `created_at` and
+`updated_at` (empty until the entry is first edited; vaults written before
+this field existed load fine).
 
 The `version` and `kdf` fields are deliberate: they let a future release
 add Argon2id support without breaking older vaults.
@@ -130,7 +134,7 @@ pwgen/
 ├── storage.py      Encrypted vault (Fernet + PBKDF2).
 ├── cli.py          argparse subcommands.
 └── gui.py          Tkinter window. Wraps the same backend.
-tests/              pytest suite — 58 tests covering all of the above.
+tests/              pytest suite — 77 tests covering all of the above.
 pg.py               Tiny entry point.
 ```
 
