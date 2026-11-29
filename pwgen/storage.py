@@ -18,6 +18,7 @@ that is the correct behavior, not a bug.
 """
 
 import base64
+import hmac
 import json
 import os
 import secrets
@@ -353,6 +354,53 @@ class Vault:
     def list_all(self) -> list[Entry]:
         # Return a copy so callers can't mutate our internal list.
         return list(self._entries)
+
+    # --- master password ---
+
+    def check_master_password(self, candidate: str) -> bool:
+        """
+        True if `candidate` is the master password this vault is unlocked with.
+
+        Re-derives the key (slow, ~0.5 s) and compares. compare_digest()
+        takes the same time whether the first or the last byte differs, so
+        the comparison itself leaks nothing through timing.
+        """
+        key = _derive_key(candidate, self._salt, self._iterations)
+        return hmac.compare_digest(key, self._key)
+
+    def change_master_password(self, new_master_password: str) -> None:
+        """
+        Re-encrypt the vault under a new master password, and save it.
+
+        Uses a FRESH salt (never reuse a salt with a new password) and the
+        current KDF_ITERATIONS, so changing the password also upgrades
+        vaults created with a lower iteration count.
+
+        All or nothing: if saving fails, the vault keeps its old key in
+        memory and the old file stays on disk, so the old password keeps
+        working and nothing is half-changed.
+
+        The previous file is replaced, not backed up: a backup would still
+        open with the OLD password, defeating the point if that password
+        was compromised.
+
+        Raises:
+            ValueError: if the new password is empty.
+            OSError: if the vault can't be written (old state is kept).
+        """
+        if not new_master_password:
+            raise ValueError("master password cannot be empty")
+
+        old_state = (self._key, self._salt, self._iterations)
+
+        self._salt = secrets.token_bytes(SALT_LENGTH)
+        self._iterations = KDF_ITERATIONS
+        self._key = _derive_key(new_master_password, self._salt, self._iterations)
+        try:
+            self.save()
+        except BaseException:
+            self._key, self._salt, self._iterations = old_state
+            raise
 
     # --- persistence ---
 

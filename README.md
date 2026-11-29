@@ -18,6 +18,9 @@ no server — your vault is one file on your machine.
   and a coarse label (weak / fair / strong / very_strong).
 - **Encrypted vault** using Fernet (AES-128-CBC + HMAC-SHA256) with
   PBKDF2-HMAC-SHA256 key derivation at 600 000 iterations.
+- **Change the master password** (`change-master`, or Vault menu in the
+  GUI): asks for the current one first, re-encrypts with a fresh salt,
+  and warns if the new one looks weak.
 - **Atomic, durable writes**: data is `fsync`ed to disk before the vault
   file is replaced, so a crash or power cut mid-save can't corrupt it.
 - **CLI** (`python pg.py …`) for scripting and quick lookups.
@@ -167,6 +170,7 @@ runs it with no arguments — it can't pass the `gui` subcommand to
 | Command           | What it does                                              |
 | ----------------- | --------------------------------------------------------- |
 | `init`            | Create a new vault. Prompts for the master password twice |
+| `change-master`   | Change the master password. Asks for the current one, then the new one twice. The old password stops working; there is no backup copy |
 | `add <label>`     | Generate a password and store it under `<label>`. Add `--password` to type your own instead (hidden prompt) |
 | `list`            | Show all entries (passwords are NOT printed)              |
 | `get <text>`      | Show the password for every entry whose label contains `<text>` |
@@ -213,7 +217,7 @@ pwgen/
 ├── storage.py      Encrypted vault (Fernet + PBKDF2).
 ├── cli.py          argparse subcommands.
 └── gui.py          Tkinter window. Wraps the same backend.
-tests/              pytest suite — 93 tests covering all of the above.
+tests/              pytest suite covering all of the above.
 pg.py               Tiny CLI entry point.
 gui_launcher.py     GUI-only entry point, used to build the .exe.
 ```

@@ -476,3 +476,79 @@ def test_edit_with_same_value_is_a_clean_error(
     with pytest.raises(SystemExit) as exc:
         main(["--vault", str(vault), "edit", "github", "--username", "me"])
     assert "nothing to change" in str(exc.value.code)
+
+
+# --- change-master ---------------------------------------------------------
+
+STRONG = "four random words together"     # long enough not to trigger the warning
+
+
+def test_change_master_flow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    _init_with_entry(vault, monkeypatch)                     # master "m"
+    capsys.readouterr()
+
+    # current, new, confirm new
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", STRONG, STRONG))
+    main(["--vault", str(vault), "change-master"])
+    _, err = capsys.readouterr()
+
+    assert "Master password changed" in err
+    assert "warning" not in err
+    assert Vault.open(vault, STRONG).list_all()[0].label == "github"
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    with pytest.raises(SystemExit):                          # old one is dead
+        main(["--vault", str(vault), "list"])
+
+
+def test_change_master_wrong_current_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    _init_with_entry(vault, monkeypatch)
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("WRONG"))
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(vault), "change-master"])
+    assert "wrong master password" in str(exc.value.code)
+    Vault.open(vault, "m")                                   # unchanged
+
+
+def test_change_master_mismatched_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    _init_with_entry(vault, monkeypatch)
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", STRONG, STRONG + "x"))
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(vault), "change-master"])
+    assert "don't match" in str(exc.value.code)
+    Vault.open(vault, "m")                                   # unchanged
+
+
+def test_change_master_same_password_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    _init_with_entry(vault, monkeypatch)
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m", "m"))
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(vault), "change-master"])
+    assert "same as the current" in str(exc.value.code)
+
+
+def test_weak_master_password_warns_but_is_allowed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    _init_with_entry(vault, monkeypatch)                     # "m" is weak...
+    _, err = capsys.readouterr()
+    assert "looks weak" in err                               # ...so init warned
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "hunter2", "hunter2"))
+    main(["--vault", str(vault), "change-master"])
+    _, err = capsys.readouterr()
+    assert "looks weak" in err
+    assert "Master password changed" in err
+    Vault.open(vault, "hunter2")

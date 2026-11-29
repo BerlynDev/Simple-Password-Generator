@@ -95,3 +95,14 @@ def classify(bits: float) -> Strength:
             return label
     # Unreachable because the table ends at 0, but mypy/linters like the explicit return.
     return Strength.WEAK
+
+
+def looks_weak(password: str) -> bool:
+    """
+    Rough check for passwords a human chose (e.g. the master password).
+
+    True when the estimated entropy is below the STRONG bucket. It's a
+    heuristic: it can't spot dictionary words, so callers should WARN on
+    True rather than refuse.
+    """
+    return classify(estimate_entropy(password)) in (Strength.WEAK, Strength.FAIR)
