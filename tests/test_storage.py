@@ -15,6 +15,7 @@ import json
 import pytest
 from pathlib import Path
 
+from pwgen import storage
 from pwgen.storage import (
     Vault,
     Entry,
@@ -69,6 +70,51 @@ def test_remove_returns_count_and_drops_entries(tmp_path: Path):
     v.add(Entry(label="other", password="c"))
     assert v.remove("dup") == 2
     assert len(v.list_all()) == 1
+
+
+def test_remove_at_drops_only_the_selected_entry(tmp_path: Path):
+    # Regression: the GUI used remove(label), which deleted EVERY entry
+    # sharing that label even though the user selected a single row.
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    v.add(Entry(label="dup", password="a"))
+    v.add(Entry(label="dup", password="b"))
+    v.add(Entry(label="other", password="c"))
+
+    removed = v.remove_at(1)
+
+    assert removed.password == "b"
+    assert [e.password for e in v.list_all()] == ["a", "c"]
+
+
+@pytest.mark.parametrize("index", [-1, 3])
+def test_remove_at_out_of_range_raises(tmp_path: Path, index: int):
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    v.add(Entry(label="a", password="1"))
+    v.add(Entry(label="b", password="2"))
+    v.add(Entry(label="c", password="3"))
+    with pytest.raises(IndexError):
+        v.remove_at(index)
+    assert len(v.list_all()) == 3
+
+
+def test_save_keeps_the_iteration_count_the_vault_was_opened_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    # Regression: save() used to always write the KDF_ITERATIONS constant,
+    # even though the cached key was derived with the count from the file.
+    # A vault created with a different count became unopenable after one save.
+    path = tmp_path / "v.json"
+    monkeypatch.setattr(storage, "KDF_ITERATIONS", 1_000)   # "older" vault
+    Vault.create(path, MASTER)
+    monkeypatch.undo()                                      # app "upgraded"
+
+    v = Vault.open(path, MASTER)
+    v.add(Entry(label="x", password="secret"))
+    v.save()
+
+    assert json.loads(path.read_text())["iterations"] == 1_000
+    reopened = Vault.open(path, MASTER)
+    assert reopened.list_all()[0].password == "secret"
 
 
 # --- security properties ---

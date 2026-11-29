@@ -76,7 +76,15 @@ def estimate_entropy(password: str) -> float:
     if any(c in string.punctuation for c in password):
         pool_size += len(string.punctuation)  # 32 on standard ASCII
 
-    # `pool_size` should always be > 0 here because we returned early on empty.
+    # Everything else: spaces, accented letters (ñ, é), emoji, ...
+    # There's no well-defined "class" to size, so we count only the
+    # distinct characters actually seen. That's conservative: it never
+    # inflates the estimate, and it guarantees pool_size > 0 for any
+    # non-empty password (log2(0) would raise ValueError).
+    known = string.ascii_letters + string.digits + string.punctuation
+    pool_size += len({c for c in password if c not in known})
+
+    # pool_size == 1 (e.g. "ññññ") gives log2(1) == 0 bits, which is honest.
     return len(password) * math.log2(pool_size)
 
 

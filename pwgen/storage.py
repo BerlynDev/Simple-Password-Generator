@@ -112,11 +112,23 @@ class Vault:
         v.add(entry); v.save()                    # mutate + persist
     """
 
-    def __init__(self, path: Path, key: bytes, salt: bytes, entries: list[Entry]):
+    def __init__(
+        self,
+        path: Path,
+        key: bytes,
+        salt: bytes,
+        iterations: int,
+        entries: list[Entry],
+    ):
         # Don't call this directly. Use `create` or `open`.
         self._path = path
         self._key = key                  # cached so save() doesn't re-derive (slow)
         self._salt = salt
+        # The iteration count the cached key was derived with. save() must
+        # write THIS value, not the current KDF_ITERATIONS constant —
+        # otherwise a vault created with a different count would be
+        # re-labelled on save and become impossible to open.
+        self._iterations = iterations
         self._entries = entries
 
     # --- factory methods ---
@@ -129,7 +141,9 @@ class Vault:
 
         salt = secrets.token_bytes(SALT_LENGTH)
         key = _derive_key(master_password, salt, KDF_ITERATIONS)
-        vault = cls(path=path, key=key, salt=salt, entries=[])
+        vault = cls(
+            path=path, key=key, salt=salt, iterations=KDF_ITERATIONS, entries=[],
+        )
         vault.save()
         return vault
 
@@ -170,7 +184,9 @@ class Vault:
         except (json.JSONDecodeError, KeyError, TypeError) as e:
             raise CorruptedVault(f"decrypted blob is malformed: {e}") from e
 
-        return cls(path=path, key=key, salt=salt, entries=entries)
+        return cls(
+            path=path, key=key, salt=salt, iterations=iterations, entries=entries,
+        )
 
     # --- mutation ---
 
@@ -183,6 +199,21 @@ class Vault:
         before = len(self._entries)
         self._entries = [e for e in self._entries if e.label != label]
         return before - len(self._entries)
+
+    def remove_at(self, index: int) -> Entry:
+        """
+        Remove exactly one entry by its position in list_all().
+
+        Use this when the user picked a specific row (e.g. in the GUI):
+        labels aren't unique, so removing by label could delete more
+        entries than the one selected.
+
+        Raises:
+            IndexError: if `index` is out of range.
+        """
+        if not 0 <= index < len(self._entries):
+            raise IndexError(f"no entry at index {index}")
+        return self._entries.pop(index)
 
     def find(self, label_substring: str) -> list[Entry]:
         """Case-insensitive substring search on label."""
@@ -213,7 +244,7 @@ class Vault:
         envelope = {
             "version": VAULT_VERSION,
             "kdf": KDF_NAME,
-            "iterations": KDF_ITERATIONS,
+            "iterations": self._iterations,
             "salt": base64.b64encode(self._salt).decode("ascii"),
             "ciphertext": ciphertext.decode("ascii"),
         }

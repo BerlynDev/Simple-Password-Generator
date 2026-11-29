@@ -51,6 +51,23 @@ def test_estimate_grows_with_charclass_diversity():
     assert only_lower < with_digits < with_upper_and_punct
 
 
+@pytest.mark.parametrize("password", ["ñññññ", "        ", "🔑🔑🔑"])
+def test_estimate_does_not_crash_on_non_ascii_only(password):
+    # Regression: these used to hit log2(0) and raise ValueError.
+    # One distinct "other" character -> pool of 1 -> 0 bits.
+    assert estimate_entropy(password) == 0.0
+
+
+def test_estimate_counts_non_ascii_characters():
+    # "contraseña" = 9 distinct lowercase-ASCII class + 1 distinct "other" (ñ).
+    assert math.isclose(
+        estimate_entropy("contraseña"),
+        10 * math.log2(26 + 1),
+    )
+    # Adding non-ASCII never LOWERS the estimate vs. the ASCII-only version.
+    assert estimate_entropy("contraseña") > estimate_entropy("contrasena")
+
+
 # --- classification ---
 
 @pytest.mark.parametrize("bits, expected", [

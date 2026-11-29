@@ -258,7 +258,9 @@ class App:
             return
         if not messagebox.askyesno("Confirm", f"Remove '{entry.label}'?"):
             return
-        self.vault.remove(entry.label)
+        # Remove by position, not by label: labels can repeat, and the
+        # user selected ONE row. vault.remove(label) would delete them all.
+        self.vault.remove_at(int(self.tree.selection()[0]))
         self.vault.save()
         self._refresh_entries()
 
