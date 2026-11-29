@@ -16,7 +16,23 @@ from pwgen.strength import (
     classify,
     entropy_for_generated,
     estimate_entropy,
+    looks_weak,
 )
+
+
+@pytest.mark.parametrize("password, weak", [
+    ("m", True),
+    ("hunter2", True),
+    ("correct horse battery staple", False),
+    ("Tr0ub4dor&3xQ9!zL", False),
+    # Known limitation, pinned on purpose: "Password1!" is trivially
+    # guessable, but it estimates at 10 * log2(94) ≈ 65.5 bits because
+    # the heuristic can't spot dictionary words. That's why callers only
+    # WARN on looks_weak() instead of trusting it to block.
+    ("Password1!", False),
+])
+def test_looks_weak(password: str, weak: bool):
+    assert looks_weak(password) is weak
 
 # --- exact math ---
 

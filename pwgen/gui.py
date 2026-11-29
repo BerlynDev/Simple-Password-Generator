@@ -25,7 +25,7 @@ from pwgen.storage import (
     Vault,
     WrongMasterPassword,
 )
-from pwgen.strength import classify, entropy_for_generated
+from pwgen.strength import classify, entropy_for_generated, looks_weak
 
 # Same charset names as the CLI, for consistency.
 CHARSET_NAMES = {
@@ -132,6 +132,17 @@ class App:
     def _build_ui(self) -> None:
         self.root.title(f"Password Manager — {self.vault_path}")
         self.root.geometry("700x600")
+
+        # --- menu bar ---
+        # Vault-wide actions live here rather than as buttons: they're rare
+        # and shouldn't sit next to everyday ones like "Copy".
+        menubar = tk.Menu(self.root)
+        vault_menu = tk.Menu(menubar, tearoff=False)
+        vault_menu.add_command(
+            label="Change master password…", command=self._on_change_master,
+        )
+        menubar.add_cascade(label="Vault", menu=vault_menu)
+        self.root.config(menu=menubar)
 
         # Use ttk for native-looking widgets.
         # We use grid inside each LabelFrame, pack between LabelFrames.
@@ -294,6 +305,60 @@ class App:
         self.vault.remove_at(int(self.tree.selection()[0]))
         self.vault.save()
         self._refresh_entries()
+
+    def _on_change_master(self) -> None:
+        """Ask for the current password, then the new one twice, and re-encrypt."""
+        current = simpledialog.askstring(
+            "Change master password", "Current master password:",
+            show="*", parent=self.root,
+        )
+        if current is None:                         # Cancel
+            return
+        # Someone at an unlocked, unattended computer mustn't be able to
+        # lock the owner out — so prove you know the current password.
+        if not self.vault.check_master_password(current):
+            messagebox.showerror("Wrong password", "The current master password is wrong.")
+            return
+
+        new = simpledialog.askstring(
+            "Change master password",
+            "New master password.\nIf you lose it, the vault cannot be recovered.",
+            show="*", parent=self.root,
+        )
+        if not new:                                 # Cancel or empty
+            return
+        again = simpledialog.askstring(
+            "Change master password", "Type the new password again:",
+            show="*", parent=self.root,
+        )
+        if again is None:
+            return
+        if new != again:
+            messagebox.showerror("Mismatch", "The new passwords don't match. Nothing changed.")
+            return
+        if new == current:
+            messagebox.showerror("Same password", "That's the current master password.")
+            return
+        if looks_weak(new) and not messagebox.askyesno(
+            "Weak password",
+            "This master password looks weak. A long passphrase "
+            "(4+ random words) is much harder to crack.\n\nUse it anyway?",
+            icon="warning",
+        ):
+            return
+
+        try:
+            self.vault.change_master_password(new)
+        except OSError as e:
+            messagebox.showerror(
+                "Could not save",
+                f"{e}\n\nNothing changed: the old master password still works.",
+            )
+            return
+        self.status_var.set("Master password changed.")
+        messagebox.showinfo(
+            "Done", "Master password changed. The old one no longer opens this vault.",
+        )
 
     def _on_export(self) -> None:
         # Plaintext export is dangerous — make the user confirm.

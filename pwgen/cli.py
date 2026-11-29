@@ -21,7 +21,7 @@ from pwgen.storage import (
     VaultError,
     WrongMasterPassword,
 )
-from pwgen.strength import classify, entropy_for_generated
+from pwgen.strength import classify, entropy_for_generated, looks_weak
 
 # Default vault location: ~/.pwgen/vault.json (cross-platform via Path.home).
 DEFAULT_VAULT = Path.home() / ".pwgen" / "vault.json"
@@ -61,6 +61,24 @@ def _read_secret(prompt: str = "Master password: ", *, confirm: bool = False) ->
         if pw != again:
             raise SystemExit("error: passwords don't match")
     return pw
+
+
+def _warn_if_weak_master(password: str) -> None:
+    """
+    Print a warning (not an error) if a master password looks weak.
+
+    The master password is the ONE secret protecting everything else, and
+    PBKDF2 only slows guessing down; it can't save a short password. We
+    warn instead of refusing because estimate_entropy() is only a rough
+    guess (it can't spot dictionary words), so a hard block would be
+    wrong in both directions.
+    """
+    if looks_weak(password):
+        print(
+            "warning: this master password looks weak. A long passphrase "
+            "(4+ random words) is much harder to crack.",
+            file=sys.stderr,
+        )
 
 
 def _length(value: str) -> int:
@@ -104,8 +122,28 @@ def cmd_init(args: argparse.Namespace) -> None:
     print("Pick a master password — if lost, the vault cannot be recovered.",
           file=sys.stderr)
     master = _read_secret(confirm=True)
+    _warn_if_weak_master(master)
     Vault.create(args.vault, master)
     print("Vault created.", file=sys.stderr)
+
+
+def cmd_change_master(args: argparse.Namespace) -> None:
+    """
+    Re-encrypt the vault under a new master password.
+
+    Asks for the CURRENT password first (by unlocking the vault), so
+    someone at an unlocked terminal can't change it without knowing it.
+    """
+    v = _open_vault(args)       # prompts for, and verifies, the current password
+    new = _read_secret("New master password: ", confirm=True)
+    if v.check_master_password(new):
+        raise SystemExit("error: the new master password is the same as the current one")
+    _warn_if_weak_master(new)
+    v.change_master_password(new)
+    print(
+        "Master password changed. The old one no longer opens this vault.",
+        file=sys.stderr,
+    )
 
 
 def cmd_add(args: argparse.Namespace) -> None:
@@ -350,6 +388,13 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"With --generate (default: {DEFAULT_CHARSET})",
     )
     s.set_defaults(func=cmd_edit)
+
+    # change-master
+    s = sub.add_parser(
+        "change-master",
+        help="Change the master password (re-encrypts the vault)",
+    )
+    s.set_defaults(func=cmd_change_master)
 
     # list
     s = sub.add_parser("list", help="List entries (passwords NOT shown)")

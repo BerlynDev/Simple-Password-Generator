@@ -378,3 +378,78 @@ def test_vault_from_before_updated_at_existed_still_opens(tmp_path: Path):
     entry = Vault.open(path, MASTER).list_all()[0]
     assert entry.label == "old"
     assert entry.updated_at == ""
+
+
+# --- master password ------------------------------------------------------
+
+NEW_MASTER = "a completely different passphrase"
+
+
+def test_check_master_password(tmp_path: Path):
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    assert v.check_master_password(MASTER)
+    assert not v.check_master_password("nope")
+
+
+def test_change_master_password_reencrypts_with_new_password(tmp_path: Path):
+    path = tmp_path / "v.json"
+    v = Vault.create(path, MASTER)
+    v.add(Entry(label="github", password="secret"))
+    v.save()
+    old_salt = json.loads(path.read_text())["salt"]
+
+    v.change_master_password(NEW_MASTER)      # saves by itself
+
+    with pytest.raises(WrongMasterPassword):
+        Vault.open(path, MASTER)
+    reopened = Vault.open(path, NEW_MASTER)
+    assert reopened.list_all()[0].password == "secret"
+    # A fresh salt, so the old key derivation can't be reused.
+    assert json.loads(path.read_text())["salt"] != old_salt
+    # The open instance keeps working with the new key.
+    assert v.check_master_password(NEW_MASTER)
+    assert not v.check_master_password(MASTER)
+
+
+def test_change_master_password_upgrades_iteration_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    path = tmp_path / "v.json"
+    monkeypatch.setattr(storage, "KDF_ITERATIONS", 1_000)   # an "old" vault
+    Vault.create(path, MASTER)
+    monkeypatch.undo()
+
+    Vault.open(path, MASTER).change_master_password(NEW_MASTER)
+
+    assert json.loads(path.read_text())["iterations"] == storage.KDF_ITERATIONS
+    assert Vault.open(path, NEW_MASTER).list_all() == []
+
+
+def test_change_master_password_rejects_empty(tmp_path: Path):
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    with pytest.raises(ValueError):
+        v.change_master_password("")
+    assert v.check_master_password(MASTER)
+
+
+def test_failed_change_keeps_old_password_working(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    path = tmp_path / "v.json"
+    v = Vault.create(path, MASTER)
+    v.add(Entry(label="x", password="p"))
+    v.save()
+
+    def boom(*_args, **_kwargs):
+        raise OSError("simulated disk failure")
+    monkeypatch.setattr(storage.os, "replace", boom)
+    with pytest.raises(OSError):
+        v.change_master_password(NEW_MASTER)
+    monkeypatch.undo()
+
+    # On disk: still the old password.
+    assert Vault.open(path, MASTER).list_all()[0].password == "p"
+    # In memory: rolled back, so a later save doesn't switch keys silently.
+    assert v.check_master_password(MASTER)
+    v.save()
+    assert Vault.open(path, MASTER).list_all()[0].password == "p"
