@@ -11,6 +11,7 @@ That puts it where backup tools can find it but outside the repo.
 import argparse
 import getpass
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from pwgen.generator import (
@@ -35,6 +36,9 @@ from pwgen.strength import (
     entropy_for_passphrase,
     looks_weak,
 )
+
+# The name this project is installed under (`[project] name` in pyproject.toml).
+DIST_NAME = "simple-password-generator"
 
 # Default vault location: ~/.pwgen/vault.json (cross-platform via Path.home).
 DEFAULT_VAULT = Path.home() / ".pwgen" / "vault.json"
@@ -458,11 +462,24 @@ def cmd_import_csv(args: argparse.Namespace) -> None:
 # parser
 # ---------------------------------------------------------------------------
 
+def _version() -> str:
+    """The installed version, read from the package metadata pip wrote.
+
+    Running `python pg.py` from a clone without `pip install .` has no
+    metadata, so there's no version to report.
+    """
+    try:
+        return version(DIST_NAME)
+    except PackageNotFoundError:
+        return "(not installed; run `pip install .` to get a version)"
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="pg",
         description="Encrypted password manager",
     )
+    p.add_argument("--version", action="version", version=f"%(prog)s {_version()}")
     p.add_argument(
         "--vault",
         type=Path,
@@ -567,3 +584,10 @@ def main(argv: list[str] | None = None) -> None:
     except OSError as e:
         # Disk full, permission denied, etc. while saving the vault.
         raise SystemExit(f"error: {e}") from None
+
+
+def gui_main() -> None:
+    """Entry point for the `pg-gui` command: straight into the GUI, no console."""
+    from pwgen.gui import run
+
+    run(DEFAULT_VAULT)
