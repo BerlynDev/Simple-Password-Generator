@@ -76,7 +76,7 @@ class DuplicateLabel(VaultError):
         self.label = label
 
 
-def _label_key(label: str) -> str:
+def label_key(label: str) -> str:
     """
     What two labels are compared by: surrounding spaces ignored, case ignored.
 
@@ -314,8 +314,8 @@ class Vault:
 
     def has_label(self, label: str) -> bool:
         """True if some entry already uses `label` (case-insensitive)."""
-        key = _label_key(label)
-        return any(_label_key(e.label) == key for e in self._entries)
+        key = label_key(label)
+        return any(label_key(e.label) == key for e in self._entries)
 
     def add(self, entry: Entry) -> None:
         """
@@ -334,6 +334,27 @@ class Vault:
             raise DuplicateLabel(label)
         self._entries.append(replace(entry, label=label))
 
+    def import_entries(self, entries: list[Entry]) -> None:
+        """
+        Add several entries and save, all or nothing.
+
+        If any entry is rejected (empty or duplicate label) or saving fails,
+        the vault is left exactly as it was, in memory and on disk. A half
+        import would be confusing to clean up: which ones made it in?
+
+        Raises:
+            ValueError / DuplicateLabel: as add(), for the first bad entry.
+            OSError: if the vault can't be written.
+        """
+        before = list(self._entries)
+        try:
+            for entry in entries:
+                self.add(entry)
+            self.save()
+        except BaseException:
+            self._entries = before
+            raise
+
     def indexes_of(self, label: str) -> list[int]:
         """
         Positions of the entries using `label` (case-insensitive, whole label).
@@ -341,17 +362,17 @@ class Vault:
         New vaults have at most one match. Vaults created before labels
         were unique may still contain duplicates, so this returns a list.
         """
-        key = _label_key(label)
-        return [i for i, e in enumerate(self._entries) if _label_key(e.label) == key]
+        key = label_key(label)
+        return [i for i, e in enumerate(self._entries) if label_key(e.label) == key]
 
     def remove(self, label: str) -> int:
         """
         Remove the entries using `label` (case-insensitive, whole label).
         Returns how many were removed: 0 or 1, or more for legacy duplicates.
         """
-        key = _label_key(label)
+        key = label_key(label)
         before = len(self._entries)
-        self._entries = [e for e in self._entries if _label_key(e.label) != key]
+        self._entries = [e for e in self._entries if label_key(e.label) != key]
         return before - len(self._entries)
 
     def remove_at(self, index: int) -> Entry:
@@ -403,9 +424,9 @@ class Vault:
                 raise ValueError("label cannot be empty")
             # Clash only with OTHER entries: renaming "github" to "GitHub"
             # (same entry, different case) must stay allowed.
-            key = _label_key(label)
+            key = label_key(label)
             if any(
-                _label_key(e.label) == key
+                label_key(e.label) == key
                 for i, e in enumerate(self._entries) if i != index
             ):
                 raise DuplicateLabel(label)

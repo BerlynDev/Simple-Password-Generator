@@ -31,6 +31,7 @@ from pwgen.generator import (
     generate,
     generate_passphrase,
 )
+from pwgen.importers import BrowserCsvError, parse_browser_csv, plan_import
 from pwgen.session import AUTO_LOCK_MINUTES, IdleTimer, filter_entries
 from pwgen.storage import (
     CorruptedVault,
@@ -393,6 +394,9 @@ class App:
         # Double-clicking a row is the shortcut for Edit.
         self.tree.bind("<Double-1>", self._on_edit)
         ttk.Button(btns, text="Export…",       command=self._on_export).pack(side="right")
+        ttk.Button(btns, text="Import…",       command=self._on_import).pack(
+            side="right", padx=4,
+        )
 
         # --- status bar ---
         ttk.Label(self.root, textvariable=self.status_var, foreground="gray").pack(
@@ -588,6 +592,61 @@ class App:
                 for e in self.vault.list_all()
             )
         messagebox.showinfo("Exported", f"Wrote {len(self.vault.list_all())} entries to:\n{path}")
+
+    def _on_import(self) -> None:
+        """Import the passwords CSV exported by Brave, Chrome, Edge or Firefox."""
+        path = filedialog.askopenfilename(
+            title="Import passwords exported from a browser",
+            filetypes=[("CSV", "*.csv"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            logins = parse_browser_csv(Path(path).read_text(encoding="utf-8-sig"))
+        except OSError as e:
+            messagebox.showerror("Import failed", f"Can't read the file:\n{e.strerror}")
+            return
+        except UnicodeDecodeError:
+            messagebox.showerror("Import failed", "The file isn't UTF-8 text.")
+            return
+        except BrowserCsvError as e:
+            messagebox.showerror(
+                "Import failed",
+                f"{e}.\n\nExport the file from the browser's password settings "
+                "(e.g. brave://password-manager/settings).",
+            )
+            return
+
+        plan = plan_import(logins, self.vault.list_all())
+        if not plan.entries:
+            messagebox.showinfo(
+                "Nothing to import",
+                f"All {plan.duplicates} password(s) are already in the vault."
+                if plan.duplicates else "The file contains no passwords.",
+            )
+            return
+
+        skipped = (
+            f"\n\n{plan.duplicates} already in the vault will be skipped."
+            if plan.duplicates else ""
+        )
+        if not messagebox.askyesno(
+            "Import passwords?",
+            f"Import {len(plan.entries)} password(s) from:\n{path}{skipped}",
+        ):
+            return
+        try:
+            self.vault.import_entries(plan.entries)  # all or nothing
+        except OSError as e:
+            messagebox.showerror("Import failed", f"Couldn't save the vault:\n{e}")
+            return
+        self._refresh_entries()
+        messagebox.showwarning(
+            "Delete the exported file",
+            f"Imported {len(plan.entries)} password(s).\n\n"
+            "Now delete this file (and empty the Recycle Bin). It contains "
+            f"your passwords in plain text:\n{path}",
+        )
 
     # --- helpers ---
 

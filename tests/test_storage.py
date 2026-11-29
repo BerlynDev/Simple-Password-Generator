@@ -588,3 +588,39 @@ def test_failed_change_keeps_old_password_working(
     assert v.check_master_password(MASTER)
     v.save()
     assert Vault.open(path, MASTER).list_all()[0].password == "p"
+
+
+# --- import_entries: several entries, all or nothing ----------------------
+
+def test_import_entries_adds_all_and_saves(tmp_path: Path):
+    path = tmp_path / "v.json"
+    v = Vault.create(path, MASTER)
+    v.import_entries([Entry(label="a", password="1"), Entry(label="b", password="2")])
+
+    reopened = Vault.open(path, MASTER)
+    assert [(e.label, e.password) for e in reopened.list_all()] == [("a", "1"), ("b", "2")]
+
+
+def test_import_entries_rejects_all_if_one_label_is_taken(tmp_path: Path):
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    v.add(Entry(label="b", password="old"))
+    with pytest.raises(DuplicateLabel):
+        v.import_entries([Entry(label="a", password="1"), Entry(label="B", password="2")])
+    assert [e.label for e in v.list_all()] == ["b"]
+
+
+def test_import_entries_rolls_back_if_saving_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    path = tmp_path / "v.json"
+    v = Vault.create(path, MASTER)
+
+    def boom(*_args, **_kwargs):
+        raise OSError("simulated disk failure")
+    monkeypatch.setattr(storage.os, "replace", boom)
+    with pytest.raises(OSError):
+        v.import_entries([Entry(label="a", password="1")])
+    monkeypatch.undo()
+
+    assert v.list_all() == []                          # memory unchanged
+    assert Vault.open(path, MASTER).list_all() == []   # file unchanged

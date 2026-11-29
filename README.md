@@ -50,6 +50,9 @@ no server — your vault is one file on your machine.
 - **No secrets on the command line**: master and entry passwords are
   always read from a hidden prompt, never from arguments, so they don't
   end up in shell history.
+- **Import from your browser**: reads the passwords file exported by
+  Brave, Chrome, Edge or Firefox (`import-browser`, or Import… in the
+  GUI), skipping logins you already have.
 - **Plaintext export** for migration to another tool, with an explicit
   warning before writing.
 
@@ -214,13 +217,14 @@ runs it with no arguments — it can't pass the `gui` subcommand to
 | `edit <label>`    | Change an entry. Only the flags you pass change: `--new-label`, `--username`, `--notes`, and either `--password` (hidden prompt) or `--generate` |
 | `remove <label>`  | Delete the entry with that label                          |
 | `gen`             | Generate a password, do not save                          |
+| `import-browser <f>` | Import the passwords CSV exported by Brave, Chrome, Edge or Firefox (see [Moving from a browser](#moving-from-a-browsers-password-manager)) |
+| `import-csv <f>`  | Import the legacy `SavedPws.csv` format (one pw per line) |
+| `gui`             | Launch the Tkinter window                                 |
 
 `add`, `gen` and `edit --generate` share the generation options:
 `--length` and `--charset` for character passwords, or `--passphrase`,
 `--words N` (4–20, default 6), `--separator` and `--capitalize` for
 passphrases. Any passphrase option switches to passphrase mode.
-| `import-csv <f>`  | Import the legacy `SavedPws.csv` format (one pw per line) |
-| `gui`             | Launch the Tkinter window                                 |
 
 Run `python pg.py <command> --help` for full flag reference.
 
@@ -229,6 +233,38 @@ Run `python pg.py <command> --help` for full flag reference.
 both find it, and adding a second `github` is refused (use `edit`
 instead). Vaults created before this rule may still contain duplicates;
 they open normally, and you can rename the extras in the GUI.
+
+## Moving from a browser's password manager
+
+Brave, Chrome, Edge and Firefox can all export their saved passwords to
+a CSV file, which this app imports.
+
+1. **Export from the browser.**
+   - Brave: `brave://password-manager/settings` → *Export passwords*.
+   - Chrome: `chrome://password-manager/settings` → *Export passwords*.
+   - Edge: *Settings → Passwords* → ⋯ → *Export passwords*.
+   - Firefox: `about:logins` → ⋯ menu → *Export* option.
+
+   Menu names change between browser versions; look for "export" in
+   the browser's password settings.
+2. **Import it:** `pg import-browser "Brave Passwords.csv"`, or the
+   **Import…** button in the GUI.
+3. **Check** with `pg list` that everything is there.
+4. **Delete the CSV file and empty the Recycle Bin.** It holds every
+   password in plain text. The app reminds you.
+5. Optionally, delete the passwords saved in the browser and turn off
+   its offer to save passwords.
+
+How the import works:
+
+- Each login becomes an entry labelled with the site (`github.com`). A
+  second account on the same site gets `github.com-2`, and so on, since
+  labels are unique.
+- The site's URL and any browser note go in the entry's notes.
+- Logins already in the vault (same site, username and password) are
+  skipped, so importing the same file twice adds nothing.
+- The file is checked before the master password is asked for, and the
+  import is all or nothing: if anything fails, the vault is unchanged.
 
 ## Vault file format
 
@@ -266,6 +302,7 @@ pwgen/
 ├── wordlist.py     The EFF Large Wordlist (7776 words), for passphrases.
 ├── strength.py     Entropy estimation in bits.
 ├── storage.py      Encrypted vault (Fernet + Argon2id; reads legacy PBKDF2).
+├── importers.py    Reads browser password exports (Brave, Chrome, Edge, Firefox).
 ├── cli.py          argparse subcommands.
 ├── session.py      GUI logic without Tk: search filter, idle timer.
 ├── gui.py          Tkinter window. Wraps the same backend.
