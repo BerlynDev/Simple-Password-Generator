@@ -68,26 +68,99 @@ For development (running the test suite):
 python -m pip install -r requirements-dev.txt
 ```
 
-## Quickstart
+## Running it
 
-Create a vault and add your first entry:
+### Step 1 — open a real shell, not the Python REPL
 
+The commands below run in PowerShell or Command Prompt — **not** inside
+the Python interactive shell. Quick check:
+
+| Prompt you see | Where you are        | Will `python pg.py gui` work? |
+| -------------- | -------------------- | ----------------------------- |
+| `PS C:\…>`     | PowerShell           | yes                           |
+| `C:\…>`        | Command Prompt       | yes                           |
+| `>>>`          | Inside Python (REPL) | **no** — type `exit()` first  |
+
+### Step 2 — change into the project folder
+
+```powershell
+cd path\to\Simple-Password-Generator
 ```
-python pg.py init
-python pg.py add github --username me --length 20
-python pg.py list
-python pg.py get github
-python pg.py edit github --generate      # rotate the password
+
+(Wherever you cloned this repo.) `pg.py` only works when run from the
+folder it lives in, because it imports the `pwgen/` package next to it.
+
+### Step 3 — run it
+
+CLI — create a vault and add your first entry:
+
+```powershell
+python pg.py init                                     # one-time setup
+python pg.py add github --username me --length 20     # add an entry
+python pg.py list                                     # list all entries
+python pg.py get github                               # show the password
+python pg.py edit github --generate                   # rotate the password
+python pg.py gen --show-strength                      # generate without saving
+python pg.py --help                                   # see every command
 ```
 
-Or use the GUI for the same flow (double-click a row to edit it):
+GUI — the same flow in a window (double-click a row to edit it):
 
-```
+```powershell
 python pg.py gui
 ```
 
-The vault lives at `~/.pwgen/vault.json` by default. Override with
-`--vault /some/path.json` on any command.
+If `python` isn't recognised, try `py` instead — Windows ships with the
+`py` launcher, which works even when `python` isn't on `PATH`.
+
+The vault lives at `~/.pwgen/vault.json` by default (on Windows,
+`C:\Users\<you>\.pwgen\vault.json`). Override with
+`--vault C:\some\path.json` on any command.
+
+### Running from VS Code
+
+Open the project folder in VS Code, then `View → Terminal` (or `` Ctrl+` ``)
+to open the integrated terminal. That terminal is already at the project
+root and behaves like PowerShell — run `python pg.py gui` directly. The
+Tkinter window opens as a separate OS window; it can't be embedded in
+VS Code's UI.
+
+### Running the standalone executable
+
+After building (see [Building a Windows .exe](#building-a-windows-exe)),
+double-click `dist\PasswordManager.exe`. No Python install required, no
+terminal — straight to the unlock dialog. It uses the same default vault
+as `python pg.py gui`.
+
+## Building a Windows .exe
+
+Install the build tool (kept separate from `requirements-dev.txt` so CI
+doesn't download it on every run):
+
+```powershell
+python -m pip install -r requirements-build.txt
+```
+
+Then build:
+
+```powershell
+python -m PyInstaller --onefile --windowed --name PasswordManager gui_launcher.py
+```
+
+The output is `dist\PasswordManager.exe` (~13 MB). `--windowed` means no
+console window behind the GUI. The build artifacts (`build/`, `dist/`,
+`PasswordManager.spec`) are gitignored, so the binary stays out of
+version control.
+
+For later rebuilds after code changes, reuse the generated spec file:
+
+```powershell
+python -m PyInstaller PasswordManager.spec
+```
+
+`gui_launcher.py` exists because PyInstaller bundles **one** script and
+runs it with no arguments — it can't pass the `gui` subcommand to
+`pg.py`. The launcher goes straight into the GUI; `pg.py` keeps its CLI.
 
 ## Commands
 
@@ -140,8 +213,9 @@ pwgen/
 ├── storage.py      Encrypted vault (Fernet + PBKDF2).
 ├── cli.py          argparse subcommands.
 └── gui.py          Tkinter window. Wraps the same backend.
-tests/              pytest suite — 91 tests covering all of the above.
-pg.py               Tiny entry point.
+tests/              pytest suite — 93 tests covering all of the above.
+pg.py               Tiny CLI entry point.
+gui_launcher.py     GUI-only entry point, used to build the .exe.
 ```
 
 Each module is independent: the generator knows nothing about storage,

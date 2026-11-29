@@ -1,0 +1,8 @@
+# Build dependencies — only needed to package the app as a Windows .exe.
+# Install with:    pip install -r requirements-build.txt
+# Then see "Building a Windows .exe" in the README.
+#
+# Kept out of requirements-dev.txt so CI doesn't install PyInstaller
+# (a large download) on every run just to execute the tests.
+
+pyinstaller>=6.0.0

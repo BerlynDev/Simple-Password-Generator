@@ -19,7 +19,7 @@ select = [
 
 [tool.mypy]
 python_version = "3.13"
-files = ["pwgen"]
+files = ["pwgen", "pg.py", "gui_launcher.py"]
 warn_unused_ignores = true
 warn_redundant_casts = true
 warn_return_any = true
