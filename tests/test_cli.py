@@ -10,9 +10,9 @@ We use two pytest features here for the first time:
   so we can assert on it.
 """
 
-import sys
-import pytest
 from pathlib import Path
+
+import pytest
 
 from pwgen.cli import main
 
@@ -160,3 +160,243 @@ def test_wrong_master_password_errors(
     monkeypatch.setattr("getpass.getpass", _stub_getpass("WRONG"))
     with pytest.raises(SystemExit):
         main(["--vault", str(vault), "list"])
+
+
+# --- friendly errors instead of tracebacks -------------------------------
+
+@pytest.mark.parametrize("bad", ["5", "abc", "-1"])
+def test_gen_rejects_bad_length_with_usage_error(
+    bad: str, capsys: pytest.CaptureFixture
+):
+    # argparse exits with code 2 and a short message — no traceback.
+    with pytest.raises(SystemExit) as exc:
+        main(["gen", "--length", bad])
+    assert exc.value.code == 2
+    _, err = capsys.readouterr()
+    assert "--length" in err
+    assert "Traceback" not in err
+
+
+def test_add_rejects_short_length_before_asking_for_master(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # Validation happens at parse time, so getpass is never called.
+    def must_not_prompt(_prompt=""):
+        raise AssertionError("should not prompt for a password")
+    monkeypatch.setattr("getpass.getpass", must_not_prompt)
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(tmp_path / "v.json"), "add", "x", "--length", "4"])
+    assert exc.value.code == 2
+
+
+def test_import_csv_missing_file_is_a_clean_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
+    main(["--vault", str(vault), "init"])
+
+    # No getpass stub needed: the file is checked BEFORE the master prompt.
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(vault), "import-csv", str(tmp_path / "nope.csv")])
+    assert "cannot read" in str(exc.value.code)
+
+
+def test_import_csv_adds_one_entry_per_non_empty_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    csv = tmp_path / "SavedPws.csv"
+    csv.write_text("first\n\n  second  \n", encoding="utf-8")
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
+    main(["--vault", str(vault), "init"])
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "import-csv", str(csv)])
+    _, err = capsys.readouterr()
+    assert "Imported 2" in err
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "get", "imported-2"])
+    out, _ = capsys.readouterr()
+    assert "password: second" in out
+
+
+# --- --password reads from a hidden prompt, never from argv --------------
+
+def test_add_with_password_flag_prompts_and_stores_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
+    main(["--vault", str(vault), "init"])
+
+    # master, then the entry password twice (confirm).
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "my-own-pw", "my-own-pw"))
+    main(["--vault", str(vault), "add", "bank", "--password"])
+    capsys.readouterr()
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "get", "bank"])
+    out, _ = capsys.readouterr()
+    assert "password: my-own-pw" in out
+
+
+def test_add_with_password_flag_rejects_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
+    main(["--vault", str(vault), "init"])
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "aaa", "bbb"))
+    with pytest.raises(SystemExit):
+        main(["--vault", str(vault), "add", "bank", "--password"])
+
+
+def test_password_value_on_command_line_is_rejected(tmp_path: Path):
+    # The old `--password VALUE` form must not silently work anymore:
+    # argparse sees VALUE as an unexpected extra argument.
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(tmp_path / "v.json"), "add", "bank", "--password", "s3cret"])
+    assert exc.value.code == 2
+
+
+# --- edit ------------------------------------------------------------------
+
+def _must_not_prompt(_prompt: str = "") -> str:
+    raise AssertionError("should not prompt for a password")
+
+
+def _init_with_entry(vault: Path, monkeypatch: pytest.MonkeyPatch, *extra: str) -> None:
+    """Create a vault (master "m") holding one entry labelled "github"."""
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
+    main(["--vault", str(vault), "init"])
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "add", "github", "--username", "me", *extra])
+
+
+def _get(
+    vault: Path, label: str,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+) -> str:
+    """Run `get <label>` and return its stdout."""
+    capsys.readouterr()
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "get", label])
+    return capsys.readouterr().out
+
+
+def test_edit_username_and_clear_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    _init_with_entry(vault, monkeypatch, "--notes", "old note")
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "edit", "github", "--username", "new-me", "--notes", ""])
+
+    out = _get(vault, "github", monkeypatch, capsys)
+    assert "username: new-me" in out
+    assert "notes" not in out          # cleared with --notes ""
+    assert "updated :" in out
+
+
+def test_edit_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    _init_with_entry(vault, monkeypatch)
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "edit", "github", "--new-label", "github-work"])
+
+    assert "label   : github-work" in _get(vault, "github", monkeypatch, capsys)
+
+
+def test_edit_password_prompts_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    _init_with_entry(vault, monkeypatch)
+
+    # master, then the new password twice (confirmation).
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "typed-pw", "typed-pw"))
+    main(["--vault", str(vault), "edit", "github", "--password"])
+
+    assert "password: typed-pw" in _get(vault, "github", monkeypatch, capsys)
+
+
+def test_edit_generate_prints_new_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    _init_with_entry(vault, monkeypatch)
+    capsys.readouterr()
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main([
+        "--vault", str(vault), "edit", "github",
+        "--generate", "--length", "32", "--charset", "alphanum",
+    ])
+    new_pw = capsys.readouterr().out.strip()
+
+    assert len(new_pw) == 32
+    assert new_pw.isalnum()
+    assert f"password: {new_pw}" in _get(vault, "github", monkeypatch, capsys)
+
+
+def test_edit_without_changes_fails_before_prompting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr("getpass.getpass", _must_not_prompt)
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(tmp_path / "v.json"), "edit", "github"])
+    assert "nothing to change" in str(exc.value.code)
+
+
+def test_edit_length_without_generate_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr("getpass.getpass", _must_not_prompt)
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(tmp_path / "v.json"), "edit", "github", "--length", "30"])
+    assert "--generate" in str(exc.value.code)
+
+
+def test_edit_password_and_generate_are_exclusive(tmp_path: Path):
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(tmp_path / "v.json"), "edit", "x", "--password", "--generate"])
+    assert exc.value.code == 2
+
+
+def test_edit_missing_label(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    vault = tmp_path / "v.json"
+    _init_with_entry(vault, monkeypatch)
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(vault), "edit", "gitlab", "--username", "x"])
+    assert "no entry" in str(exc.value.code)
+
+
+def test_edit_refuses_ambiguous_label(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    vault = tmp_path / "v.json"
+    _init_with_entry(vault, monkeypatch)
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "add", "github"])           # duplicate label
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(vault), "edit", "github", "--username", "x"])
+    assert "2 entries" in str(exc.value.code)
+
+
+def test_edit_with_same_value_is_a_clean_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    _init_with_entry(vault, monkeypatch)
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(vault), "edit", "github", "--username", "me"])
+    assert "nothing to change" in str(exc.value.code)

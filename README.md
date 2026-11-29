@@ -1,5 +1,7 @@
 # Password Manager
 
+[![CI](https://github.com/BerlynDev/Simple-Password-Generator/actions/workflows/ci.yml/badge.svg)](https://github.com/BerlynDev/Simple-Password-Generator/actions/workflows/ci.yml)
+
 A small, single-user password manager. Generates strong passwords and stores
 them in a single encrypted file. CLI and GUI included.
 
@@ -16,9 +18,16 @@ no server — your vault is one file on your machine.
   and a coarse label (weak / fair / strong / very_strong).
 - **Encrypted vault** using Fernet (AES-128-CBC + HMAC-SHA256) with
   PBKDF2-HMAC-SHA256 key derivation at 600 000 iterations.
-- **Atomic writes**: a crash mid-save can't corrupt the vault.
+- **Atomic, durable writes**: data is `fsync`ed to disk before the vault
+  file is replaced, so a crash or power cut mid-save can't corrupt it.
 - **CLI** (`python pg.py …`) for scripting and quick lookups.
 - **GUI** (`python pg.py gui`) using Tkinter (zero extra dependencies).
+- **Clipboard auto-clear**: passwords copied from the GUI are wiped from
+  the clipboard after 30 seconds (or when the window closes), unless
+  you've copied something else since.
+- **No secrets on the command line**: master and entry passwords are
+  always read from a hidden prompt, never from arguments, so they don't
+  end up in shell history.
 - **Plaintext export** for migration to another tool, with an explicit
   warning before writing.
 
@@ -68,9 +77,10 @@ python pg.py init
 python pg.py add github --username me --length 20
 python pg.py list
 python pg.py get github
+python pg.py edit github --generate      # rotate the password
 ```
 
-Or use the GUI for the same flow:
+Or use the GUI for the same flow (double-click a row to edit it):
 
 ```
 python pg.py gui
@@ -84,9 +94,10 @@ The vault lives at `~/.pwgen/vault.json` by default. Override with
 | Command           | What it does                                              |
 | ----------------- | --------------------------------------------------------- |
 | `init`            | Create a new vault. Prompts for the master password twice |
-| `add <label>`     | Generate a password and store it under `<label>`          |
+| `add <label>`     | Generate a password and store it under `<label>`. Add `--password` to type your own instead (hidden prompt) |
 | `list`            | Show all entries (passwords are NOT printed)              |
 | `get <label>`     | Show the password for entries matching `<label>`          |
+| `edit <label>`    | Change an entry (exact label match). Only the flags you pass change: `--new-label`, `--username`, `--notes`, and either `--password` (hidden prompt) or `--generate` |
 | `remove <label>`  | Delete entries with an exact label match                  |
 | `gen`             | Generate a password, do not save                          |
 | `import-csv <f>`  | Import the legacy `SavedPws.csv` format (one pw per line) |
@@ -107,7 +118,9 @@ Run `python pg.py <command> --help` for full flag reference.
 ```
 
 The `ciphertext` decrypts to JSON of the form `{"entries": [...]}` where
-each entry has `label`, `username`, `password`, `notes`, `created_at`.
+each entry has `label`, `username`, `password`, `notes`, `created_at` and
+`updated_at` (empty until the entry is first edited; vaults written before
+this field existed load fine).
 
 The `version` and `kdf` fields are deliberate: they let a future release
 add Argon2id support without breaking older vaults.
@@ -121,7 +134,7 @@ pwgen/
 ├── storage.py      Encrypted vault (Fernet + PBKDF2).
 ├── cli.py          argparse subcommands.
 └── gui.py          Tkinter window. Wraps the same backend.
-tests/              pytest suite — 39 tests covering all of the above.
+tests/              pytest suite — 77 tests covering all of the above.
 pg.py               Tiny entry point.
 ```
 
@@ -131,11 +144,17 @@ That's why the test suite is straightforward and adding features is local.
 
 ## Development
 
-Run the test suite:
+Run the test suite and the same checks CI runs:
 
 ```
-python -m pytest tests/ -v
+python -m pytest -v
+python -m ruff check .
+python -m mypy
 ```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs all three on every push
+and pull request, with tests on both Ubuntu and Windows. Tool settings
+live in `pyproject.toml`.
 
 Tests cover the generator, the strength meter, the encrypted vault
 (round-trip, wrong password, tampering detection), and the CLI

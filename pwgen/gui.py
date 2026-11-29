@@ -13,18 +13,18 @@ run that in a background thread and show a spinner.
 """
 
 import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog, filedialog
 from pathlib import Path
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from pwgen.generator import generate, Charset
+from pwgen.generator import Charset, generate
 from pwgen.storage import (
-    Vault,
-    Entry,
-    WrongMasterPassword,
     CorruptedVault,
+    Entry,
+    NothingToChange,
+    Vault,
+    WrongMasterPassword,
 )
-from pwgen.strength import entropy_for_generated, classify
-
+from pwgen.strength import classify, entropy_for_generated
 
 # Same charset names as the CLI, for consistency.
 CHARSET_NAMES = {
@@ -32,6 +32,9 @@ CHARSET_NAMES = {
     "alphanum": Charset.LETTERS_DIGITS,
     "full":     Charset.FULL,
 }
+
+# Copied passwords are wiped from the clipboard after this many seconds.
+CLIPBOARD_CLEAR_SECONDS = 30
 
 
 # ---------------------------------------------------------------------------
@@ -82,7 +85,7 @@ def _unlock_or_create(vault_path: Path) -> Vault:
             messagebox.showerror("Wrong password", "Try again.")
         except CorruptedVault as e:
             messagebox.showerror("Corrupted vault", str(e))
-            raise SystemExit
+            raise SystemExit from None
 
     messagebox.showerror("Locked out", "Too many wrong attempts.")
     raise SystemExit
@@ -113,9 +116,15 @@ class App:
         self.label_var = tk.StringVar()
         self.username_var = tk.StringVar()
         self.notes_var = tk.StringVar()
+        self.status_var = tk.StringVar()
+
+        # Clipboard auto-clear state (see _copy_to_clipboard).
+        self._clipboard_timer: str | None = None    # id returned by root.after()
+        self._clipboard_secret: str | None = None   # what we put there
 
         self._build_ui()
         self._refresh_entries()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # --- layout ---
 
@@ -186,7 +195,7 @@ class App:
         # Treeview = a multi-column list with selection.
         cols = ("label", "username", "length", "created")
         self.tree = ttk.Treeview(listf, columns=cols, show="headings", height=10)
-        for c, w in zip(cols, (160, 160, 60, 200)):
+        for c, w in zip(cols, (160, 160, 60, 200), strict=True):
             self.tree.heading(c, text=c.capitalize())
             self.tree.column(c, width=w, anchor="w")
         self.tree.pack(fill="both", expand=True)
@@ -194,8 +203,16 @@ class App:
         btns = ttk.Frame(listf)
         btns.pack(fill="x", pady=(6, 0))
         ttk.Button(btns, text="Show password", command=self._on_show).pack(side="left")
-        ttk.Button(btns, text="Remove",        command=self._on_remove).pack(side="left", padx=4)
+        ttk.Button(btns, text="Edit…",         command=self._on_edit).pack(side="left", padx=4)
+        ttk.Button(btns, text="Remove",        command=self._on_remove).pack(side="left")
+        # Double-clicking a row is the shortcut for Edit.
+        self.tree.bind("<Double-1>", self._on_edit)
         ttk.Button(btns, text="Export…",       command=self._on_export).pack(side="right")
+
+        # --- status bar ---
+        ttk.Label(self.root, textvariable=self.status_var, foreground="gray").pack(
+            fill="x", padx=8, pady=(0, 4),
+        )
 
     # --- actions (callbacks fired by buttons) ---
 
@@ -214,9 +231,7 @@ class App:
         pw = self.password_var.get()
         if not pw:
             return
-        # Tkinter has a built-in clipboard — no third-party deps.
-        self.root.clipboard_clear()
-        self.root.clipboard_append(pw)
+        self._copy_to_clipboard(pw)
 
     def _on_save_entry(self) -> None:
         label = self.label_var.get().strip()
@@ -245,12 +260,20 @@ class App:
         if entry is None:
             return
         # Use a messagebox to display, and copy to clipboard for convenience.
-        self.root.clipboard_clear()
-        self.root.clipboard_append(entry.password)
+        self._copy_to_clipboard(entry.password)
         messagebox.showinfo(
             f"Password for {entry.label}",
-            f"{entry.password}\n\n(also copied to clipboard)",
+            f"{entry.password}\n\n(also copied to clipboard — "
+            f"cleared automatically in {CLIPBOARD_CLEAR_SECONDS} s)",
         )
+
+    def _on_edit(self, _event: object = None) -> None:
+        """Open the edit dialog for the selected row (button or double-click)."""
+        entry = self._selected_entry()
+        if entry is None:
+            return
+        index = int(self.tree.selection()[0])
+        EditDialog(self, index, entry)
 
     def _on_remove(self) -> None:
         entry = self._selected_entry()
@@ -258,7 +281,9 @@ class App:
             return
         if not messagebox.askyesno("Confirm", f"Remove '{entry.label}'?"):
             return
-        self.vault.remove(entry.label)
+        # Remove by position, not by label: labels can repeat, and the
+        # user selected ONE row. vault.remove(label) would delete them all.
+        self.vault.remove_at(int(self.tree.selection()[0]))
         self.vault.save()
         self._refresh_entries()
 
@@ -280,11 +305,61 @@ class App:
             return
         with open(path, "w", encoding="utf-8") as f:
             f.write("label\tusername\tpassword\tnotes\tcreated\n")
-            for e in self.vault.list_all():
-                f.write(f"{e.label}\t{e.username}\t{e.password}\t{e.notes}\t{e.created_at}\n")
+            f.writelines(
+                f"{e.label}\t{e.username}\t{e.password}\t{e.notes}\t{e.created_at}\n"
+                for e in self.vault.list_all()
+            )
         messagebox.showinfo("Exported", f"Wrote {len(self.vault.list_all())} entries to:\n{path}")
 
     # --- helpers ---
+
+    def _copy_to_clipboard(self, text: str) -> None:
+        """
+        Copy `text` and schedule the clipboard to be wiped.
+
+        Passwords left on the clipboard leak easily: clipboard-history
+        tools, sync to other devices, or simply pasting into the wrong
+        chat later. So we clear it after CLIPBOARD_CLEAR_SECONDS.
+        """
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self._clipboard_secret = text
+
+        # A new copy restarts the countdown instead of stacking timers.
+        if self._clipboard_timer is not None:
+            self.root.after_cancel(self._clipboard_timer)
+        self._clipboard_timer = self.root.after(
+            CLIPBOARD_CLEAR_SECONDS * 1000, self._clear_clipboard,
+        )
+        self.status_var.set(
+            f"Copied — clipboard clears in {CLIPBOARD_CLEAR_SECONDS} s",
+        )
+
+    def _clear_clipboard(self) -> None:
+        """Wipe the clipboard, but only if it still holds OUR password."""
+        self._clipboard_timer = None
+        try:
+            current = self.root.clipboard_get()
+        except tk.TclError:          # clipboard empty or non-text content
+            current = None
+        # If the user has since copied something else (a URL, some text),
+        # leave it alone — wiping it would be surprising and annoying.
+        if current is not None and current == self._clipboard_secret:
+            self.root.clipboard_clear()
+            # Tk only hands its clipboard to the OS lazily; update() makes
+            # sure the now-empty clipboard is published right away.
+            self.root.update()
+            self.status_var.set("Clipboard cleared.")
+        else:
+            self.status_var.set("")
+        self._clipboard_secret = None
+
+    def _on_close(self) -> None:
+        """Window closing: wipe a pending password from the clipboard first."""
+        if self._clipboard_timer is not None:
+            self.root.after_cancel(self._clipboard_timer)
+            self._clear_clipboard()
+        self.root.destroy()
 
     def _selected_entry(self) -> Entry | None:
         """Return the Entry object behind the currently-selected tree row, or None."""
@@ -307,6 +382,116 @@ class App:
                 "", "end", iid=str(idx),
                 values=(e.label, e.username, e.length, e.created_at),
             )
+
+
+# ---------------------------------------------------------------------------
+# edit dialog
+# ---------------------------------------------------------------------------
+
+class EditDialog:
+    """
+    Modal window to change one entry's label, username, password and notes.
+
+    "Modal" = while it's open, the main window ignores clicks (grab_set),
+    so the user can't e.g. remove the very entry being edited.
+    """
+
+    def __init__(self, app: App, index: int, entry: Entry):
+        self.app = app
+        self.index = index
+
+        self.win = tk.Toplevel(app.root)
+        self.win.title(f"Edit '{entry.label}'")
+        self.win.transient(app.root)    # stays on top of the main window
+        self.win.resizable(False, False)
+
+        self.label_var = tk.StringVar(value=entry.label)
+        self.username_var = tk.StringVar(value=entry.username)
+        self.password_var = tk.StringVar(value=entry.password)
+        self.notes_var = tk.StringVar(value=entry.notes)
+        self.show_var = tk.BooleanVar(value=False)
+
+        self._build()
+
+        # Enter saves, Escape cancels — what users expect from a dialog.
+        self.win.bind("<Return>", lambda _e: self._on_save())
+        self.win.bind("<Escape>", lambda _e: self.win.destroy())
+        self.win.grab_set()
+        self.label_entry.focus_set()
+
+    def _build(self) -> None:
+        f = ttk.Frame(self.win, padding=12)
+        f.pack(fill="both", expand=True)
+
+        ttk.Label(f, text="Label:").grid(row=0, column=0, sticky="w", pady=2)
+        self.label_entry = ttk.Entry(f, textvariable=self.label_var, width=40)
+        self.label_entry.grid(row=0, column=1, columnspan=2, sticky="we", pady=2)
+
+        ttk.Label(f, text="Username:").grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Entry(f, textvariable=self.username_var, width=40).grid(
+            row=1, column=1, columnspan=2, sticky="we", pady=2,
+        )
+
+        # Password is masked by default — someone may be looking at the screen.
+        ttk.Label(f, text="Password:").grid(row=2, column=0, sticky="w", pady=2)
+        self.password_entry = ttk.Entry(
+            f, textvariable=self.password_var, width=40, show="*", font=("Courier", 10),
+        )
+        self.password_entry.grid(row=2, column=1, columnspan=2, sticky="we", pady=2)
+        ttk.Checkbutton(
+            f, text="Show", variable=self.show_var, command=self._toggle_show,
+        ).grid(row=3, column=1, sticky="w")
+        ttk.Button(f, text="Generate new", command=self._on_generate).grid(
+            row=3, column=2, sticky="e",
+        )
+
+        ttk.Label(f, text="Notes:").grid(row=4, column=0, sticky="w", pady=2)
+        ttk.Entry(f, textvariable=self.notes_var, width=40).grid(
+            row=4, column=1, columnspan=2, sticky="we", pady=2,
+        )
+
+        btns = ttk.Frame(f)
+        btns.grid(row=5, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        ttk.Button(btns, text="Cancel", command=self.win.destroy).pack(side="right")
+        ttk.Button(btns, text="Save", command=self._on_save).pack(side="right", padx=4)
+
+    def _toggle_show(self) -> None:
+        self.password_entry.configure(show="" if self.show_var.get() else "*")
+
+    def _on_generate(self) -> None:
+        """New password using the length/charset chosen in the main window."""
+        try:
+            charset = CHARSET_NAMES[self.app.charset_var.get()]
+            length = int(self.app.length_var.get())
+            self.password_var.set(generate(length, charset))
+        except (ValueError, tk.TclError) as e:
+            messagebox.showerror("Invalid input", str(e), parent=self.win)
+            return
+        # Reveal it: the user just asked for a new one and will want to see it.
+        self.show_var.set(True)
+        self._toggle_show()
+
+    def _on_save(self) -> None:
+        try:
+            self.app.vault.update_at(
+                self.index,
+                label=self.label_var.get(),
+                username=self.username_var.get(),
+                password=self.password_var.get(),
+                notes=self.notes_var.get(),
+            )
+        except NothingToChange:
+            self.win.destroy()          # Save with no edits = just close
+            return
+        except ValueError as e:         # e.g. empty label or password
+            messagebox.showerror("Can't save", str(e), parent=self.win)
+            return
+        self.app.vault.save()
+        self.app._refresh_entries()
+        # Keep the edited row selected so the user sees what changed.
+        self.app.tree.selection_set(str(self.index))
+        self.app.status_var.set("Entry updated.")
+        self.win.destroy()
 
 
 # ---------------------------------------------------------------------------

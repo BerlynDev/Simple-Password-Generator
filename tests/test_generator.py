@@ -8,9 +8,10 @@ tell you exactly what broke. That's why they're named like sentences.
 """
 
 import string
+
 import pytest
 
-from pwgen.generator import generate, Charset
+from pwgen.generator import Charset, generate
 
 
 def test_password_has_requested_length():

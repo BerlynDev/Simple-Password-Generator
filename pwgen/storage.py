@@ -21,14 +21,13 @@ import base64
 import json
 import os
 import secrets
-from dataclasses import dataclass, asdict, field
-from datetime import datetime, timezone
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-
 
 # --- constants ------------------------------------------------------------
 
@@ -55,7 +54,16 @@ class CorruptedVault(VaultError):
     """The vault file isn't structured the way we expect."""
 
 
+class NothingToChange(ValueError):
+    """update_at() was called with values identical to the current ones."""
+
+
 # --- data model -----------------------------------------------------------
+
+def _now_iso() -> str:
+    """Current time as ISO-8601 UTC, e.g. "2026-05-07T14:23:11.123456+00:00"."""
+    return datetime.now(UTC).isoformat()
+
 
 @dataclass
 class Entry:
@@ -70,8 +78,12 @@ class Entry:
     username: str = ""
     notes: str = ""
     created_at: str = field(              # ISO-8601 UTC, e.g. "2026-05-07T14:23:11+00:00"
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+        default_factory=_now_iso
     )
+    # ISO-8601 UTC of the last edit, "" if never edited. Has a default so
+    # vaults written before this field existed still load: Entry(**row)
+    # just fills it in.
+    updated_at: str = ""
 
     @property
     def length(self) -> int:
@@ -112,11 +124,23 @@ class Vault:
         v.add(entry); v.save()                    # mutate + persist
     """
 
-    def __init__(self, path: Path, key: bytes, salt: bytes, entries: list[Entry]):
+    def __init__(
+        self,
+        path: Path,
+        key: bytes,
+        salt: bytes,
+        iterations: int,
+        entries: list[Entry],
+    ):
         # Don't call this directly. Use `create` or `open`.
         self._path = path
         self._key = key                  # cached so save() doesn't re-derive (slow)
         self._salt = salt
+        # The iteration count the cached key was derived with. save() must
+        # write THIS value, not the current KDF_ITERATIONS constant —
+        # otherwise a vault created with a different count would be
+        # re-labelled on save and become impossible to open.
+        self._iterations = iterations
         self._entries = entries
 
     # --- factory methods ---
@@ -129,7 +153,9 @@ class Vault:
 
         salt = secrets.token_bytes(SALT_LENGTH)
         key = _derive_key(master_password, salt, KDF_ITERATIONS)
-        vault = cls(path=path, key=key, salt=salt, entries=[])
+        vault = cls(
+            path=path, key=key, salt=salt, iterations=KDF_ITERATIONS, entries=[],
+        )
         vault.save()
         return vault
 
@@ -170,7 +196,9 @@ class Vault:
         except (json.JSONDecodeError, KeyError, TypeError) as e:
             raise CorruptedVault(f"decrypted blob is malformed: {e}") from e
 
-        return cls(path=path, key=key, salt=salt, entries=entries)
+        return cls(
+            path=path, key=key, salt=salt, iterations=iterations, entries=entries,
+        )
 
     # --- mutation ---
 
@@ -183,6 +211,75 @@ class Vault:
         before = len(self._entries)
         self._entries = [e for e in self._entries if e.label != label]
         return before - len(self._entries)
+
+    def remove_at(self, index: int) -> Entry:
+        """
+        Remove exactly one entry by its position in list_all().
+
+        Use this when the user picked a specific row (e.g. in the GUI):
+        labels aren't unique, so removing by label could delete more
+        entries than the one selected.
+
+        Raises:
+            IndexError: if `index` is out of range.
+        """
+        if not 0 <= index < len(self._entries):
+            raise IndexError(f"no entry at index {index}")
+        return self._entries.pop(index)
+
+    def update_at(
+        self,
+        index: int,
+        *,
+        label: str | None = None,
+        username: str | None = None,
+        password: str | None = None,
+        notes: str | None = None,
+    ) -> Entry:
+        """
+        Change some fields of the entry at `index` (its position in list_all()).
+
+        Only the fields you pass are changed; `None` means "leave as is".
+        (We can't use "" for that, because "" is a valid new value — e.g.
+        clearing the notes.) `created_at` is kept and `updated_at` is set.
+
+        Like add(), this doesn't write to disk until save() is called.
+
+        Raises:
+            IndexError: if `index` is out of range.
+            ValueError: if the new label or password is empty.
+            NothingToChange: if every given value equals the current one.
+        """
+        if not 0 <= index < len(self._entries):
+            raise IndexError(f"no entry at index {index}")
+        entry = self._entries[index]
+
+        if label is not None:
+            label = label.strip()
+            if not label:
+                raise ValueError("label cannot be empty")
+        if password is not None and not password:
+            raise ValueError("password cannot be empty")
+
+        changes = {
+            name: value
+            for name, value in (
+                ("label", label),
+                ("username", username),
+                ("password", password),
+                ("notes", notes),
+            )
+            if value is not None and value != getattr(entry, name)
+        }
+        if not changes:
+            raise NothingToChange("nothing to change")
+
+        # dataclasses.replace() builds a NEW Entry instead of mutating the old
+        # one. Any caller still holding the old object (e.g. a GUI dialog)
+        # sees a consistent before-snapshot rather than a half-updated one.
+        updated = replace(entry, **changes, updated_at=_now_iso())
+        self._entries[index] = updated
+        return updated
 
     def find(self, label_substring: str) -> list[Entry]:
         """Case-insensitive substring search on label."""
@@ -213,12 +310,34 @@ class Vault:
         envelope = {
             "version": VAULT_VERSION,
             "kdf": KDF_NAME,
-            "iterations": KDF_ITERATIONS,
+            "iterations": self._iterations,
             "salt": base64.b64encode(self._salt).decode("ascii"),
             "ciphertext": ciphertext.decode("ascii"),
         }
 
         # Atomic write pattern: temp file in same directory, then rename.
         tmp = self._path.with_suffix(self._path.suffix + ".tmp")
-        tmp.write_text(json.dumps(envelope, indent=2), encoding="utf-8")
-        os.replace(tmp, self._path)  # atomic on Windows and POSIX
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(json.dumps(envelope, indent=2))
+                f.flush()
+                # flush() only hands the data to the OS; fsync() forces it
+                # onto the disk. Without it, a power cut right after the
+                # rename could leave an empty or partial vault file.
+                os.fsync(f.fileno())
+            os.replace(tmp, self._path)  # atomic on Windows and POSIX
+        except BaseException:
+            # Don't leave a stray (encrypted, but useless) .tmp behind.
+            # The original vault is untouched because replace() never ran.
+            tmp.unlink(missing_ok=True)
+            raise
+
+        # On POSIX, the rename itself lives in the directory entry, which
+        # needs its own fsync to be durable. Windows has no equivalent
+        # (you can't open a directory as a file there), so skip it.
+        if os.name == "posix":
+            dir_fd = os.open(self._path.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)

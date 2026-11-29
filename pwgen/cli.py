@@ -13,16 +13,15 @@ import getpass
 import sys
 from pathlib import Path
 
-from pwgen.generator import generate, Charset
+from pwgen.generator import MIN_LENGTH, Charset, generate
 from pwgen.storage import (
-    Vault,
-    Entry,
-    WrongMasterPassword,
     CorruptedVault,
+    Entry,
+    Vault,
     VaultError,
+    WrongMasterPassword,
 )
-from pwgen.strength import entropy_for_generated, classify
-
+from pwgen.strength import classify, entropy_for_generated
 
 # Default vault location: ~/.pwgen/vault.json (cross-platform via Path.home).
 DEFAULT_VAULT = Path.home() / ".pwgen" / "vault.json"
@@ -35,21 +34,28 @@ CHARSET_NAMES = {
     "full":     Charset.FULL,
 }
 
+# Defaults for generated passwords (add, gen, edit --generate).
+DEFAULT_LENGTH = 20
+DEFAULT_CHARSET = "full"
+
 
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
 
-def _read_master(prompt: str = "Master password: ", *, confirm: bool = False) -> str:
+def _read_secret(prompt: str = "Master password: ", *, confirm: bool = False) -> str:
     """
-    Read a master password from the terminal without echoing.
+    Read a secret (master password or entry password) without echoing.
+
+    Secrets are NEVER taken as command-line arguments: those end up in
+    shell history and are visible to other processes (`ps`, Task Manager).
 
     `confirm=True` prompts twice and refuses to continue on mismatch —
     used during `init` so a typo doesn't lock the user out forever.
     """
     pw = getpass.getpass(prompt)
     if not pw:
-        raise SystemExit("error: empty master password")
+        raise SystemExit("error: empty password")
     if confirm:
         again = getpass.getpass("Confirm: ")
         if pw != again:
@@ -57,17 +63,31 @@ def _read_master(prompt: str = "Master password: ", *, confirm: bool = False) ->
     return pw
 
 
+def _length(value: str) -> int:
+    """
+    argparse `type=` for --length. Rejects bad values at parse time, so the
+    user gets a clean usage error instead of a traceback from generate().
+    """
+    try:
+        n = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
+    if n < MIN_LENGTH:
+        raise argparse.ArgumentTypeError(f"must be at least {MIN_LENGTH}, got {n}")
+    return n
+
+
 def _open_vault(args: argparse.Namespace) -> Vault:
     """Open the vault at args.vault, prompting for the master password."""
     if not args.vault.exists():
         raise SystemExit(f"error: no vault at {args.vault} (run `init` first)")
-    master = _read_master()
+    master = _read_secret()
     try:
         return Vault.open(args.vault, master)
     except WrongMasterPassword:
-        raise SystemExit("error: wrong master password")
+        raise SystemExit("error: wrong master password") from None
     except CorruptedVault as e:
-        raise SystemExit(f"error: vault corrupted ({e})")
+        raise SystemExit(f"error: vault corrupted ({e})") from None
 
 
 # ---------------------------------------------------------------------------
@@ -83,7 +103,7 @@ def cmd_init(args: argparse.Namespace) -> None:
     print(f"Creating a new vault at {args.vault}", file=sys.stderr)
     print("Pick a master password — if lost, the vault cannot be recovered.",
           file=sys.stderr)
-    master = _read_master(confirm=True)
+    master = _read_secret(confirm=True)
     Vault.create(args.vault, master)
     print("Vault created.", file=sys.stderr)
 
@@ -92,7 +112,7 @@ def cmd_add(args: argparse.Namespace) -> None:
     """Add an entry. Generates a password unless --password is given."""
     v = _open_vault(args)
     if args.password:
-        password = args.password
+        password = _read_secret(f"Password for '{args.label}': ", confirm=True)
     else:
         password = generate(args.length, CHARSET_NAMES[args.charset])
     entry = Entry(
@@ -134,7 +154,68 @@ def cmd_get(args: argparse.Namespace) -> None:
         if e.notes:
             print(f"notes   : {e.notes}")
         print(f"created : {e.created_at}")
+        if e.updated_at:
+            print(f"updated : {e.updated_at}")
         print()
+
+
+def cmd_edit(args: argparse.Namespace) -> None:
+    """
+    Change fields of the entry with an EXACT matching label.
+
+    Only the flags you pass are changed. The new password, if any, comes
+    from a hidden prompt (--password) or is generated (--generate) — never
+    from the command line.
+    """
+    # Check the flags BEFORE the slow master-password unlock, so mistakes
+    # fail instantly.
+    if (args.length is not None or args.charset is not None) and not args.generate:
+        raise SystemExit("error: --length/--charset only apply together with --generate")
+    if not any([
+        args.new_label is not None, args.username is not None,
+        args.notes is not None, args.password, args.generate,
+    ]):
+        raise SystemExit(
+            "error: nothing to change "
+            "(use --new-label, --username, --notes, --password or --generate)"
+        )
+
+    v = _open_vault(args)
+    indexes = [i for i, e in enumerate(v.list_all()) if e.label == args.label]
+    if not indexes:
+        raise SystemExit(f"error: no entry with label '{args.label}'")
+    if len(indexes) > 1:
+        # Editing "one of them" at random would be worse than refusing.
+        raise SystemExit(
+            f"error: {len(indexes)} entries are labelled '{args.label}'; "
+            "edit them in the GUI, or remove the duplicates first"
+        )
+
+    new_password: str | None = None
+    if args.password:
+        new_password = _read_secret(f"New password for '{args.label}': ", confirm=True)
+    elif args.generate:
+        new_password = generate(
+            args.length or DEFAULT_LENGTH,
+            CHARSET_NAMES[args.charset or DEFAULT_CHARSET],
+        )
+
+    try:
+        updated = v.update_at(
+            indexes[0],
+            label=args.new_label,
+            username=args.username,
+            password=new_password,
+            notes=args.notes,
+        )
+    except ValueError as e:     # empty label, or values identical to current
+        raise SystemExit(f"error: {e}") from None
+    v.save()
+
+    print(f"Updated '{updated.label}'.", file=sys.stderr)
+    if args.generate:
+        # Same convention as `add`: a generated password goes to stdout.
+        print(new_password)
 
 
 def cmd_remove(args: argparse.Namespace) -> None:
@@ -168,19 +249,24 @@ def cmd_import_csv(args: argparse.Namespace) -> None:
     Import passwords from the legacy SavedPws.csv format
     (one password per line, no metadata).
     """
+    # Read the file BEFORE asking for the master password, so a typo in the
+    # path fails immediately instead of after a slow unlock.
+    try:
+        lines = args.csv.read_text(encoding="utf-8").splitlines()
+    except OSError as e:
+        raise SystemExit(f"error: cannot read {args.csv}: {e.strerror}") from None
+    except UnicodeDecodeError:
+        raise SystemExit(f"error: {args.csv} is not a UTF-8 text file") from None
+
+    passwords = [line.strip() for line in lines if line.strip()]
     v = _open_vault(args)
-    n = 0
-    with open(args.csv, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            v.add(Entry(
-                label=f"imported-{n+1}",
-                password=line,
-                notes=f"imported from {args.csv}",
-            ))
-            n += 1
+    for n, password in enumerate(passwords, start=1):
+        v.add(Entry(
+            label=f"imported-{n}",
+            password=password,
+            notes=f"imported from {args.csv}",
+        ))
+    n = len(passwords)
     v.save()
     print(f"Imported {n} password(s).", file=sys.stderr)
 
@@ -210,11 +296,45 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("add", help="Add a new entry (generates a password)")
     s.add_argument("label", help="A name for this entry, e.g. 'github'")
     s.add_argument("--username", help="Username for this account")
-    s.add_argument("--length", type=int, default=20)
-    s.add_argument("--charset", choices=list(CHARSET_NAMES), default="full")
-    s.add_argument("--password", help="Use this password instead of generating one")
+    s.add_argument("--length", type=_length, default=DEFAULT_LENGTH)
+    s.add_argument("--charset", choices=list(CHARSET_NAMES), default=DEFAULT_CHARSET)
+    s.add_argument(
+        "--password",
+        action="store_true",
+        help="Type your own password (hidden prompt) instead of generating one",
+    )
     s.add_argument("--notes")
     s.set_defaults(func=cmd_add)
+
+    # edit
+    s = sub.add_parser(
+        "edit",
+        help="Change an entry (exact label match); only the given fields change",
+    )
+    s.add_argument("label", help="Current label of the entry")
+    s.add_argument("--new-label", help="Rename the entry")
+    s.add_argument("--username", help="New username ('' to clear)")
+    s.add_argument("--notes", help="New notes ('' to clear)")
+    pw = s.add_mutually_exclusive_group()
+    pw.add_argument(
+        "--password",
+        action="store_true",
+        help="Type a new password (hidden prompt)",
+    )
+    pw.add_argument(
+        "--generate",
+        action="store_true",
+        help="Replace the password with a newly generated one",
+    )
+    s.add_argument(
+        "--length", type=_length,
+        help=f"With --generate (default: {DEFAULT_LENGTH})",
+    )
+    s.add_argument(
+        "--charset", choices=list(CHARSET_NAMES),
+        help=f"With --generate (default: {DEFAULT_CHARSET})",
+    )
+    s.set_defaults(func=cmd_edit)
 
     # list
     s = sub.add_parser("list", help="List entries (passwords NOT shown)")
@@ -232,8 +352,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     # gen
     s = sub.add_parser("gen", help="Generate a password without saving it")
-    s.add_argument("--length", type=int, default=20)
-    s.add_argument("--charset", choices=list(CHARSET_NAMES), default="full")
+    s.add_argument("--length", type=_length, default=DEFAULT_LENGTH)
+    s.add_argument("--charset", choices=list(CHARSET_NAMES), default=DEFAULT_CHARSET)
     s.add_argument(
         "--show-strength",
         action="store_true",
@@ -257,4 +377,12 @@ def main(argv: list[str] | None = None) -> None:
     """Entry point. argv=None means use sys.argv[1:]."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    args.func(args)
+    try:
+        args.func(args)
+    except VaultError as e:
+        # Anything vault-related that a handler didn't already turn into a
+        # friendly message (e.g. "vault file already exists").
+        raise SystemExit(f"error: {e}") from None
+    except OSError as e:
+        # Disk full, permission denied, etc. while saving the vault.
+        raise SystemExit(f"error: {e}") from None
