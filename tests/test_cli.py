@@ -714,3 +714,92 @@ def test_failed_upgrade_warns_and_continues(
     assert "could not upgrade" in err
     assert "password: secret" in out
     assert json.loads(vault.read_text())["kdf"] == "pbkdf2-sha256"
+
+
+# --- import-browser --------------------------------------------------------
+
+BRAVE_CSV = (
+    "name,url,username,password,note\n"
+    "github.com,https://github.com/login,me,gh-secret,\n"
+    "github.com,https://github.com/login,work,gh-work,\n"
+)
+
+
+def _vault_with_master(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
+    main(["--vault", str(vault), "init"])
+
+
+def test_import_browser_adds_entries_and_warns_to_delete_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault, csv = tmp_path / "v.json", tmp_path / "Brave Passwords.csv"
+    csv.write_text(BRAVE_CSV, encoding="utf-8")
+    _vault_with_master(vault, monkeypatch)
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "import-browser", str(csv)])
+    _, err = capsys.readouterr()
+    assert "Imported 2 password(s)." in err
+    assert "Now delete" in err and "plain text" in err
+
+    entries = Vault.open(vault, "m").list_all()
+    assert [(e.label, e.username, e.password) for e in entries] == [
+        ("github.com", "me", "gh-secret"),
+        ("github.com-2", "work", "gh-work"),
+    ]
+
+
+def test_import_browser_twice_skips_duplicates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault, csv = tmp_path / "v.json", tmp_path / "export.csv"
+    csv.write_text(BRAVE_CSV, encoding="utf-8")
+    _vault_with_master(vault, monkeypatch)
+    for _ in range(2):
+        monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+        main(["--vault", str(vault), "import-browser", str(csv)])
+
+    _, err = capsys.readouterr()
+    assert "Imported 0 password(s)." in err
+    assert "Skipped 2 already in the vault." in err
+    assert len(Vault.open(vault, "m").list_all()) == 2
+
+
+@pytest.mark.parametrize(("content", "message"), [
+    ("just-a-password\n", "not a browser password export"),
+    ("name,url,username,password\n", "no passwords found"),
+])
+def test_import_browser_rejects_bad_file_before_unlocking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str, message: str
+):
+    vault, csv = tmp_path / "v.json", tmp_path / "export.csv"
+    csv.write_text(content, encoding="utf-8")
+    _vault_with_master(vault, monkeypatch)
+
+    monkeypatch.setattr("getpass.getpass", _must_not_prompt)
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(vault), "import-browser", str(csv)])
+    assert message in str(exc.value.code)
+
+
+def test_import_browser_missing_file_is_a_clean_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr("getpass.getpass", _must_not_prompt)
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(tmp_path / "v.json"), "import-browser",
+              str(tmp_path / "nope.csv")])
+    assert "cannot read" in str(exc.value.code)
+
+
+def test_import_browser_accepts_byte_order_mark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault, csv = tmp_path / "v.json", tmp_path / "export.csv"
+    csv.write_text(BRAVE_CSV, encoding="utf-8-sig")
+    _vault_with_master(vault, monkeypatch)
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "import-browser", str(csv)])
+    assert len(Vault.open(vault, "m").list_all()) == 2

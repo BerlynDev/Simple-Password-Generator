@@ -23,6 +23,7 @@ from pwgen.generator import (
     generate,
     generate_passphrase,
 )
+from pwgen.importers import BrowserCsvError, parse_browser_csv, plan_import
 from pwgen.storage import (
     CorruptedVault,
     Entry,
@@ -458,6 +459,40 @@ def cmd_import_csv(args: argparse.Namespace) -> None:
     print(f"Imported {n} password(s).", file=sys.stderr)
 
 
+def cmd_import_browser(args: argparse.Namespace) -> None:
+    """
+    Import the passwords CSV exported by Brave, Chrome, Edge or Firefox.
+    """
+    # Read and check the file BEFORE asking for the master password.
+    # utf-8-sig: also accepts a file that starts with a byte order mark.
+    try:
+        text = args.csv.read_text(encoding="utf-8-sig")
+    except OSError as e:
+        raise SystemExit(f"error: cannot read {args.csv}: {e.strerror}") from None
+    except UnicodeDecodeError:
+        raise SystemExit(f"error: {args.csv} is not a UTF-8 text file") from None
+    try:
+        logins = parse_browser_csv(text)
+    except BrowserCsvError as e:
+        raise SystemExit(f"error: {args.csv}: {e}") from None
+    if not logins:
+        raise SystemExit(f"error: no passwords found in {args.csv}")
+
+    v = _open_vault(args)
+    plan = plan_import(logins, v.list_all())
+    if plan.entries:
+        v.import_entries(plan.entries)   # all or nothing
+
+    print(f"Imported {len(plan.entries)} password(s).", file=sys.stderr)
+    if plan.duplicates:
+        print(f"Skipped {plan.duplicates} already in the vault.", file=sys.stderr)
+    print(
+        f"Now delete {args.csv} (and empty the Recycle Bin): "
+        "it contains your passwords in plain text.",
+        file=sys.stderr,
+    )
+
+
 # ---------------------------------------------------------------------------
 # parser
 # ---------------------------------------------------------------------------
@@ -563,6 +598,14 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("import-csv", help="Import the legacy SavedPws.csv")
     s.add_argument("csv", type=Path)
     s.set_defaults(func=cmd_import_csv)
+
+    # import-browser
+    s = sub.add_parser(
+        "import-browser",
+        help="Import the passwords CSV exported by Brave, Chrome, Edge or Firefox",
+    )
+    s.add_argument("csv", type=Path, help="The exported CSV file")
+    s.set_defaults(func=cmd_import_browser)
 
     # gui
     s = sub.add_parser("gui", help="Launch the Tkinter GUI")
