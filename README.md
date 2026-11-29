@@ -1,5 +1,7 @@
 # Password Manager
 
+[![CI](https://github.com/BerlynDev/Simple-Password-Generator/actions/workflows/ci.yml/badge.svg)](https://github.com/BerlynDev/Simple-Password-Generator/actions/workflows/ci.yml)
+
 A small, single-user password manager. Generates strong passwords and stores
 them in a single encrypted file. CLI and GUI included.
 
@@ -138,11 +140,17 @@ That's why the test suite is straightforward and adding features is local.
 
 ## Development
 
-Run the test suite:
+Run the test suite and the same checks CI runs:
 
 ```
-python -m pytest tests/ -v
+python -m pytest -v
+python -m ruff check .
+python -m mypy
 ```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs all three on every push
+and pull request, with tests on both Ubuntu and Windows. Tool settings
+live in `pyproject.toml`.
 
 Tests cover the generator, the strength meter, the encrypted vault
 (round-trip, wrong password, tampering detection), and the CLI

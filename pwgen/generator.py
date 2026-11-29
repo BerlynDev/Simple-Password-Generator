@@ -6,7 +6,7 @@ It takes parameters in, returns a string out. That isolation is what
 makes it easy to test and easy to reuse from both the CLI and the GUI.
 """
 
-import secrets   # CSPRNG: cryptographically secure. NEVER use `random` for passwords.
+import secrets  # CSPRNG: cryptographically secure. NEVER use `random` for passwords.
 import string
 from enum import Enum
 

@@ -12,18 +12,18 @@ Covers:
 """
 
 import json
-import pytest
 from pathlib import Path
+
+import pytest
 
 from pwgen import storage
 from pwgen.storage import (
-    Vault,
+    CorruptedVault,
     Entry,
+    Vault,
     VaultError,
     WrongMasterPassword,
-    CorruptedVault,
 )
-
 
 MASTER = "correct horse battery staple"  # what we use across tests
 

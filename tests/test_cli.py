@@ -10,9 +10,9 @@ We use two pytest features here for the first time:
   so we can assert on it.
 """
 
-import sys
-import pytest
 from pathlib import Path
+
+import pytest
 
 from pwgen.cli import main
 

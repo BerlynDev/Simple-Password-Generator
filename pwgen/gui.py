@@ -13,18 +13,17 @@ run that in a background thread and show a spinner.
 """
 
 import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog, filedialog
 from pathlib import Path
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from pwgen.generator import generate, Charset
+from pwgen.generator import Charset, generate
 from pwgen.storage import (
-    Vault,
-    Entry,
-    WrongMasterPassword,
     CorruptedVault,
+    Entry,
+    Vault,
+    WrongMasterPassword,
 )
-from pwgen.strength import entropy_for_generated, classify
-
+from pwgen.strength import classify, entropy_for_generated
 
 # Same charset names as the CLI, for consistency.
 CHARSET_NAMES = {
@@ -85,7 +84,7 @@ def _unlock_or_create(vault_path: Path) -> Vault:
             messagebox.showerror("Wrong password", "Try again.")
         except CorruptedVault as e:
             messagebox.showerror("Corrupted vault", str(e))
-            raise SystemExit
+            raise SystemExit from None
 
     messagebox.showerror("Locked out", "Too many wrong attempts.")
     raise SystemExit
@@ -195,7 +194,7 @@ class App:
         # Treeview = a multi-column list with selection.
         cols = ("label", "username", "length", "created")
         self.tree = ttk.Treeview(listf, columns=cols, show="headings", height=10)
-        for c, w in zip(cols, (160, 160, 60, 200)):
+        for c, w in zip(cols, (160, 160, 60, 200), strict=True):
             self.tree.heading(c, text=c.capitalize())
             self.tree.column(c, width=w, anchor="w")
         self.tree.pack(fill="both", expand=True)
@@ -294,8 +293,10 @@ class App:
             return
         with open(path, "w", encoding="utf-8") as f:
             f.write("label\tusername\tpassword\tnotes\tcreated\n")
-            for e in self.vault.list_all():
-                f.write(f"{e.label}\t{e.username}\t{e.password}\t{e.notes}\t{e.created_at}\n")
+            f.writelines(
+                f"{e.label}\t{e.username}\t{e.password}\t{e.notes}\t{e.created_at}\n"
+                for e in self.vault.list_all()
+            )
         messagebox.showinfo("Exported", f"Wrote {len(self.vault.list_all())} entries to:\n{path}")
 
     # --- helpers ---

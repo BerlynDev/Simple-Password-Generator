@@ -1,0 +1,29 @@
+# Tool configuration only (ruff, mypy, pytest). The app itself is still run
+# with `python pg.py`; this file doesn't make it an installable package yet.
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+# Explicit list, so a ruff upgrade can't silently change what CI enforces.
+select = [
+    "E",     # pycodestyle errors
+    "W",     # pycodestyle warnings
+    "F",     # pyflakes: unused imports/variables, undefined names
+    "I",     # import sorting
+    "UP",    # pyupgrade: use modern syntax for our Python version
+    "B",     # flake8-bugbear: likely bugs and design problems
+    "FURB",  # refurb: simpler idioms
+]
+
+[tool.mypy]
+python_version = "3.13"
+files = ["pwgen"]
+warn_unused_ignores = true
+warn_redundant_casts = true
+warn_return_any = true
+check_untyped_defs = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

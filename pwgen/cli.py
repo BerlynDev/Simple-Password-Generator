@@ -13,16 +13,15 @@ import getpass
 import sys
 from pathlib import Path
 
-from pwgen.generator import generate, Charset, MIN_LENGTH
+from pwgen.generator import MIN_LENGTH, Charset, generate
 from pwgen.storage import (
-    Vault,
-    Entry,
-    WrongMasterPassword,
     CorruptedVault,
+    Entry,
+    Vault,
     VaultError,
+    WrongMasterPassword,
 )
-from pwgen.strength import entropy_for_generated, classify
-
+from pwgen.strength import classify, entropy_for_generated
 
 # Default vault location: ~/.pwgen/vault.json (cross-platform via Path.home).
 DEFAULT_VAULT = Path.home() / ".pwgen" / "vault.json"
@@ -68,7 +67,7 @@ def _length(value: str) -> int:
     try:
         n = int(value)
     except ValueError:
-        raise argparse.ArgumentTypeError(f"not a number: {value!r}")
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
     if n < MIN_LENGTH:
         raise argparse.ArgumentTypeError(f"must be at least {MIN_LENGTH}, got {n}")
     return n
@@ -82,9 +81,9 @@ def _open_vault(args: argparse.Namespace) -> Vault:
     try:
         return Vault.open(args.vault, master)
     except WrongMasterPassword:
-        raise SystemExit("error: wrong master password")
+        raise SystemExit("error: wrong master password") from None
     except CorruptedVault as e:
-        raise SystemExit(f"error: vault corrupted ({e})")
+        raise SystemExit(f"error: vault corrupted ({e})") from None
 
 
 # ---------------------------------------------------------------------------
@@ -190,9 +189,9 @@ def cmd_import_csv(args: argparse.Namespace) -> None:
     try:
         lines = args.csv.read_text(encoding="utf-8").splitlines()
     except OSError as e:
-        raise SystemExit(f"error: cannot read {args.csv}: {e.strerror}")
+        raise SystemExit(f"error: cannot read {args.csv}: {e.strerror}") from None
     except UnicodeDecodeError:
-        raise SystemExit(f"error: {args.csv} is not a UTF-8 text file")
+        raise SystemExit(f"error: {args.csv} is not a UTF-8 text file") from None
 
     passwords = [line.strip() for line in lines if line.strip()]
     v = _open_vault(args)
@@ -288,7 +287,7 @@ def main(argv: list[str] | None = None) -> None:
     except VaultError as e:
         # Anything vault-related that a handler didn't already turn into a
         # friendly message (e.g. "vault file already exists").
-        raise SystemExit(f"error: {e}")
+        raise SystemExit(f"error: {e}") from None
     except OSError as e:
         # Disk full, permission denied, etc. while saving the vault.
-        raise SystemExit(f"error: {e}")
+        raise SystemExit(f"error: {e}") from None

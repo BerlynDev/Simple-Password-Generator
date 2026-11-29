@@ -1,5 +1,10 @@
-# Development dependencies — only needed for running tests, not for using the app.
+# Development dependencies — only needed for running tests and checks, not for using the app.
 # Install with:    pip install -r requirements-dev.txt
 # (This file does NOT include runtime deps; install both during development.)
 
 pytest>=8.0.0
+
+# Linters are pinned exactly: a new release can add rules and turn a
+# green build red without any code change. Bump these on purpose.
+ruff==0.17.6
+mypy==2.4.1

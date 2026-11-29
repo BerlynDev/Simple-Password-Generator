@@ -7,16 +7,16 @@ immediately) and the bucket boundaries (so a UI change of "strong" to
 """
 
 import math
+
 import pytest
 
 from pwgen.generator import Charset
 from pwgen.strength import (
     Strength,
+    classify,
     entropy_for_generated,
     estimate_entropy,
-    classify,
 )
-
 
 # --- exact math ---
 

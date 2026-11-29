@@ -21,14 +21,13 @@ import base64
 import json
 import os
 import secrets
-from dataclasses import dataclass, asdict, field
-from datetime import datetime, timezone
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
-
 
 # --- constants ------------------------------------------------------------
 
@@ -70,7 +69,7 @@ class Entry:
     username: str = ""
     notes: str = ""
     created_at: str = field(              # ISO-8601 UTC, e.g. "2026-05-07T14:23:11+00:00"
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+        default_factory=lambda: datetime.now(UTC).isoformat()
     )
 
     @property

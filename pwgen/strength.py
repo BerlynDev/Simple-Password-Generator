@@ -15,7 +15,7 @@ import math
 import string
 from enum import Enum
 
-from pwgen.generator import Charset, _POOLS
+from pwgen.generator import _POOLS, Charset
 
 
 class Strength(Enum):
