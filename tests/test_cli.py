@@ -560,8 +560,37 @@ def test_weak_master_password_warns_but_is_allowed(
 # --- passphrases -------------------------------------------------------------
 
 def _is_passphrase(pw: str, words: int, separator: str = "-") -> bool:
-    parts = pw.split(separator)
-    return len(parts) == words and all(p.lower() in WORDS for p in parts)
+    """
+    True if `pw` is exactly `words` wordlist words joined by `separator`.
+
+    A plain split isn't enough: four EFF words contain a hyphen
+    ("drop-down", "t-shirt", ...), so with the default "-" separator
+    "t-shirt-cable" is 2 words, not 3. Try every way of regrouping the
+    pieces instead.
+    """
+    known = {w.lower() for w in WORDS}
+    parts = pw.lower().split(separator)
+
+    def fits(start: int, remaining: int) -> bool:
+        if start == len(parts):
+            return remaining == 0
+        return remaining > 0 and any(
+            separator.join(parts[start:end]) in known and fits(end, remaining - 1)
+            for end in range(start + 1, len(parts) + 1)
+        )
+
+    return fits(0, words)
+
+
+@pytest.mark.parametrize("pw, words", [
+    ("t-shirt-cable-yo-yo", 3),     # hyphenated words count once
+    ("t-shirt-cable", 2),
+    ("cable-cable", 3),
+    ("cable-notaword", 2),
+])
+def test_is_passphrase_helper(pw: str, words: int):
+    expected = pw in {"t-shirt-cable-yo-yo", "t-shirt-cable"}
+    assert _is_passphrase(pw, words) is expected
 
 
 def test_gen_passphrase_defaults(capsys: pytest.CaptureFixture):
