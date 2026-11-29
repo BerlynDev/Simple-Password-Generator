@@ -33,6 +33,14 @@ no server — your vault is one file on your machine.
 - **Clipboard auto-clear**: passwords copied from the GUI are wiped from
   the clipboard after 30 seconds (or when the window closes), unless
   you've copied something else since.
+- **Auto-lock**: after 5 minutes without keyboard or mouse activity (or
+  Vault → Lock now, `Ctrl+L`) the GUI hides, closes any open dialogs,
+  clears the clipboard, drops the decrypted vault from memory and asks
+  for the master password again. Every change is saved as it's made, so
+  locking loses nothing.
+- **Search** in the GUI (`Ctrl+F`): filters the list by label or
+  username as you type. Passwords and notes are deliberately not
+  searched.
 - **No secrets on the command line**: master and entry passwords are
   always read from a hidden prompt, never from arguments, so they don't
   end up in shell history.
@@ -114,7 +122,8 @@ python pg.py add wifi --words 5 --separator " "       # passphrase entry
 python pg.py --help                                   # see every command
 ```
 
-GUI — the same flow in a window (double-click a row to edit it):
+GUI — the same flow in a window (double-click a row to edit it,
+`Ctrl+F` to search, `Ctrl+L` to lock):
 
 ```powershell
 python pg.py gui
@@ -229,6 +238,7 @@ pwgen/
 ├── strength.py     Entropy estimation in bits.
 ├── storage.py      Encrypted vault (Fernet + PBKDF2).
 ├── cli.py          argparse subcommands.
+├── session.py      GUI logic without Tk: search filter, idle timer.
 └── gui.py          Tkinter window. Wraps the same backend.
 tests/              pytest suite covering all of the above.
 pg.py               Tiny CLI entry point.
