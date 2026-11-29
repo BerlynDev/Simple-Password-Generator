@@ -11,7 +11,15 @@ import string
 
 import pytest
 
-from pwgen.generator import Charset, generate
+from pwgen.generator import (
+    DEFAULT_WORDS,
+    MAX_WORDS,
+    MIN_WORDS,
+    Charset,
+    generate,
+    generate_passphrase,
+)
+from pwgen.wordlist import WORDS
 
 
 def test_password_has_requested_length():
@@ -48,3 +56,57 @@ def test_rejects_too_short_length():
 def test_rejects_negative_length():
     with pytest.raises(ValueError):
         generate(-1)
+
+
+# --- passphrases -------------------------------------------------------------
+
+def test_wordlist_is_the_full_eff_large_list():
+    # 7776 = 6^5 unique words: the whole security estimate depends on this.
+    assert len(WORDS) == 7776
+    assert len(set(WORDS)) == 7776
+    assert WORDS[0] == "abacus"
+    assert WORDS[-1] == "zoom"
+    assert all(w.isascii() and w.replace("-", "").isalpha() for w in WORDS)
+
+
+def test_passphrase_has_requested_number_of_listed_words():
+    parts = generate_passphrase(7).split("-")
+    assert len(parts) == 7
+    assert all(p in WORDS for p in parts)
+
+
+def test_passphrase_defaults_to_six_dash_separated_words():
+    assert DEFAULT_WORDS == 6
+    assert len(generate_passphrase().split("-")) == 6
+
+
+def test_passphrase_custom_separator_and_capitalize():
+    pw = generate_passphrase(5, separator=" ", capitalize=True)
+    parts = pw.split(" ")
+    assert len(parts) == 5
+    assert all(p[0].isupper() and p.lower() in WORDS for p in parts)
+
+
+def test_passphrase_empty_separator_joins_words(monkeypatch: pytest.MonkeyPatch):
+    # Allowed: EFF words are chosen so none is a prefix of another, so the
+    # joined string still splits back into the original words.
+    picks = iter(["abacus", "zoom", "dolphin", "eel"])
+    monkeypatch.setattr("pwgen.generator.secrets.choice", lambda _seq: next(picks))
+    assert generate_passphrase(4, separator="") == "abacuszoomdolphineel"
+
+
+def test_two_passphrases_are_different():
+    # 7776^6 ≈ 2^77 possibilities: a repeat means the RNG is broken.
+    assert generate_passphrase() != generate_passphrase()
+
+
+@pytest.mark.parametrize("words", [MIN_WORDS - 1, 0, -1, MAX_WORDS + 1])
+def test_passphrase_rejects_out_of_range_word_count(words: int):
+    with pytest.raises(ValueError):
+        generate_passphrase(words)
+
+
+@pytest.mark.parametrize("separator", ["a", "x-", "Z"])
+def test_passphrase_rejects_separator_with_letters(separator: str):
+    with pytest.raises(ValueError):
+        generate_passphrase(separator=separator)

@@ -16,7 +16,15 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from pwgen.generator import Charset, generate
+from pwgen.generator import (
+    DEFAULT_WORDS,
+    MAX_WORDS,
+    MIN_LENGTH,
+    MIN_WORDS,
+    Charset,
+    generate,
+    generate_passphrase,
+)
 from pwgen.storage import (
     CorruptedVault,
     DuplicateLabel,
@@ -25,13 +33,27 @@ from pwgen.storage import (
     Vault,
     WrongMasterPassword,
 )
-from pwgen.strength import classify, entropy_for_generated, looks_weak
+from pwgen.strength import (
+    classify,
+    entropy_for_generated,
+    entropy_for_passphrase,
+    looks_weak,
+)
 
 # Same charset names as the CLI, for consistency.
 CHARSET_NAMES = {
     "alpha":    Charset.ALPHA_ONLY,
     "alphanum": Charset.LETTERS_DIGITS,
     "full":     Charset.FULL,
+}
+
+# Passphrase separators offered in the GUI: label shown -> actual string.
+SEPARATORS = {
+    "- (dash)": "-",
+    "space": " ",
+    ". (dot)": ".",
+    "_ (underscore)": "_",
+    "none": "",
 }
 
 # Copied passwords are wiped from the clipboard after this many seconds.
@@ -110,8 +132,12 @@ class App:
         self.vault_path = vault_path
 
         # State variables — mirror the widgets they're bound to.
+        self.mode_var = tk.StringVar(value="characters")    # or "passphrase"
         self.length_var = tk.IntVar(value=20)
         self.charset_var = tk.StringVar(value="full")
+        self.words_var = tk.IntVar(value=DEFAULT_WORDS)
+        self.separator_var = tk.StringVar(value=next(iter(SEPARATORS)))
+        self.capitalize_var = tk.BooleanVar(value=False)
         self.password_var = tk.StringVar()
         self.strength_var = tk.StringVar(value="(generate a password)")
         self.label_var = tk.StringVar()
@@ -152,34 +178,61 @@ class App:
         gen = ttk.LabelFrame(self.root, text="Generate", padding=8)
         gen.pack(fill="x", padx=8, pady=4)
 
-        ttk.Label(gen, text="Length:").grid(row=0, column=0, sticky="w")
-        ttk.Spinbox(
-            gen, from_=8, to=128, textvariable=self.length_var, width=5,
-        ).grid(row=0, column=1, padx=4)
-
-        ttk.Label(gen, text="Charset:").grid(row=0, column=2, padx=(12, 0))
-        ttk.Combobox(
-            gen,
-            values=list(CHARSET_NAMES),
-            textvariable=self.charset_var,
-            state="readonly",
-            width=10,
-        ).grid(row=0, column=3, padx=4)
-
+        # Row 0: what kind of password.
+        ttk.Label(gen, text="Type:").grid(row=0, column=0, sticky="w")
+        modes = ttk.Frame(gen)
+        modes.grid(row=0, column=1, columnspan=3, sticky="w")
+        for text, value in (("Characters", "characters"), ("Passphrase (words)", "passphrase")):
+            ttk.Radiobutton(
+                modes, text=text, value=value, variable=self.mode_var,
+                command=self._show_mode_options,
+            ).pack(side="left", padx=(4, 12))
         ttk.Button(gen, text="Generate", command=self._on_generate).grid(
             row=0, column=4, padx=(12, 0),
         )
 
-        ttk.Label(gen, text="Password:").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        # Row 1: options for the chosen type. Both frames share the same grid
+        # cell; _show_mode_options() shows one and hides the other.
+        self.char_opts = ttk.Frame(gen)
+        ttk.Label(self.char_opts, text="Length:").pack(side="left")
+        ttk.Spinbox(
+            self.char_opts, from_=MIN_LENGTH, to=128, textvariable=self.length_var, width=5,
+        ).pack(side="left", padx=4)
+        ttk.Label(self.char_opts, text="Charset:").pack(side="left", padx=(12, 0))
+        ttk.Combobox(
+            self.char_opts, values=list(CHARSET_NAMES), textvariable=self.charset_var,
+            state="readonly", width=10,
+        ).pack(side="left", padx=4)
+
+        self.phrase_opts = ttk.Frame(gen)
+        ttk.Label(self.phrase_opts, text="Words:").pack(side="left")
+        ttk.Spinbox(
+            self.phrase_opts, from_=MIN_WORDS, to=MAX_WORDS,
+            textvariable=self.words_var, width=5,
+        ).pack(side="left", padx=4)
+        ttk.Label(self.phrase_opts, text="Separator:").pack(side="left", padx=(12, 0))
+        ttk.Combobox(
+            self.phrase_opts, values=list(SEPARATORS), textvariable=self.separator_var,
+            state="readonly", width=14,
+        ).pack(side="left", padx=4)
+        ttk.Checkbutton(
+            self.phrase_opts, text="Capitalize", variable=self.capitalize_var,
+        ).pack(side="left", padx=(12, 0))
+
+        for frame in (self.char_opts, self.phrase_opts):
+            frame.grid(row=1, column=0, columnspan=5, sticky="w", pady=(6, 0))
+        self._show_mode_options()
+
+        ttk.Label(gen, text="Password:").grid(row=2, column=0, sticky="w", pady=(8, 0))
         ttk.Entry(
             gen, textvariable=self.password_var, width=50, font=("Courier", 10),
-        ).grid(row=1, column=1, columnspan=3, sticky="we", pady=(8, 0))
+        ).grid(row=2, column=1, columnspan=3, sticky="we", pady=(8, 0))
         ttk.Button(gen, text="Copy", command=self._on_copy).grid(
-            row=1, column=4, padx=(12, 0), pady=(8, 0),
+            row=2, column=4, padx=(12, 0), pady=(8, 0),
         )
 
         ttk.Label(gen, textvariable=self.strength_var, foreground="gray").grid(
-            row=2, column=0, columnspan=5, sticky="w", pady=(4, 0),
+            row=3, column=0, columnspan=5, sticky="w", pady=(4, 0),
         )
 
         # --- save-entry section ---
@@ -228,16 +281,46 @@ class App:
 
     # --- actions (callbacks fired by buttons) ---
 
+    def _show_mode_options(self) -> None:
+        """Show the options for the selected type (characters / passphrase)."""
+        if self.mode_var.get() == "passphrase":
+            self.char_opts.grid_remove()
+            self.phrase_opts.grid()
+        else:
+            self.phrase_opts.grid_remove()
+            self.char_opts.grid()
+
+    def generate_password(self) -> tuple[str, float]:
+        """
+        Generate a password with the current Generate-section settings.
+
+        Returns (password, entropy bits). Used by the main window AND the
+        edit dialog, so both always follow the same settings.
+
+        Raises:
+            ValueError: settings out of range (e.g. 3 words).
+            tk.TclError: a spinbox holds text that isn't a number.
+        """
+        if self.mode_var.get() == "passphrase":
+            words = int(self.words_var.get())
+            password = generate_passphrase(
+                words,
+                SEPARATORS[self.separator_var.get()],
+                self.capitalize_var.get(),
+            )
+            return password, entropy_for_passphrase(words)
+        charset = CHARSET_NAMES[self.charset_var.get()]
+        length = int(self.length_var.get())
+        return generate(length, charset), entropy_for_generated(length, charset)
+
     def _on_generate(self) -> None:
         try:
-            charset = CHARSET_NAMES[self.charset_var.get()]
-            length = int(self.length_var.get())
-            pw = generate(length, charset)
-            bits = entropy_for_generated(length, charset)
-            self.password_var.set(pw)
-            self.strength_var.set(f"{bits:.1f} bits — {classify(bits).value}")
-        except ValueError as e:
+            pw, bits = self.generate_password()
+        except (ValueError, tk.TclError) as e:
             messagebox.showerror("Invalid input", str(e))
+            return
+        self.password_var.set(pw)
+        self.strength_var.set(f"{bits:.1f} bits — {classify(bits).value}")
 
     def _on_copy(self) -> None:
         pw = self.password_var.get()
@@ -341,8 +424,9 @@ class App:
             return
         if looks_weak(new) and not messagebox.askyesno(
             "Weak password",
-            "This master password looks weak. A long passphrase "
-            "(4+ random words) is much harder to crack.\n\nUse it anyway?",
+            "This master password looks weak. A passphrase of random words "
+            "is much harder to crack and easy to remember: choose "
+            "\"Passphrase (words)\" in the Generate section.\n\nUse it anyway?",
             icon="warning",
         ):
             return
@@ -532,11 +616,9 @@ class EditDialog:
         self.password_entry.configure(show="" if self.show_var.get() else "*")
 
     def _on_generate(self) -> None:
-        """New password using the length/charset chosen in the main window."""
+        """New password using the settings of the main window's Generate section."""
         try:
-            charset = CHARSET_NAMES[self.app.charset_var.get()]
-            length = int(self.app.length_var.get())
-            self.password_var.set(generate(length, charset))
+            self.password_var.set(self.app.generate_password()[0])
         except (ValueError, tk.TclError) as e:
             messagebox.showerror("Invalid input", str(e), parent=self.win)
             return

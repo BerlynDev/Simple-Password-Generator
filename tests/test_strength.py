@@ -15,9 +15,23 @@ from pwgen.strength import (
     Strength,
     classify,
     entropy_for_generated,
+    entropy_for_passphrase,
     estimate_entropy,
     looks_weak,
 )
+
+
+@pytest.mark.parametrize("words, bits, label", [
+    (4, 51.7, Strength.FAIR),
+    (5, 64.6, Strength.STRONG),
+    (6, 77.5, Strength.STRONG),
+    (7, 90.5, Strength.VERY_STRONG),
+])
+def test_entropy_for_passphrase(words: int, bits: float, label: Strength):
+    # Each EFF word is log2(7776) ≈ 12.925 bits.
+    assert math.isclose(entropy_for_passphrase(words), words * math.log2(7776))
+    assert round(entropy_for_passphrase(words), 1) == bits
+    assert classify(entropy_for_passphrase(words)) is label
 
 
 @pytest.mark.parametrize("password, weak", [
