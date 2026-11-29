@@ -58,6 +58,29 @@ class NothingToChange(ValueError):
     """update_at() was called with values identical to the current ones."""
 
 
+class DuplicateLabel(VaultError):
+    """Another entry already uses this label (compared case-insensitively)."""
+
+    def __init__(self, label: str):
+        super().__init__(f"an entry labelled '{label}' already exists")
+        self.label = label
+
+
+def _label_key(label: str) -> str:
+    """
+    What two labels are compared by: surrounding spaces ignored, case ignored.
+
+    "GitHub", "github" and " github " are the same label. Allowing them as
+    three entries would bring back the ambiguity unique labels exist to
+    remove — `get github` would show all three.
+
+    casefold() is lower() done properly for every language (e.g. German
+    "ß" casefolds to "ss"), so it's the right tool for case-insensitive
+    comparison.
+    """
+    return label.strip().casefold()
+
+
 # --- data model -----------------------------------------------------------
 
 def _now_iso() -> str:
@@ -202,14 +225,46 @@ class Vault:
 
     # --- mutation ---
 
+    def has_label(self, label: str) -> bool:
+        """True if some entry already uses `label` (case-insensitive)."""
+        key = _label_key(label)
+        return any(_label_key(e.label) == key for e in self._entries)
+
     def add(self, entry: Entry) -> None:
-        """Append a new entry. Doesn't write to disk until save() is called."""
-        self._entries.append(entry)
+        """
+        Append a new entry. Doesn't write to disk until save() is called.
+
+        The label is stripped of surrounding spaces and must be unique.
+
+        Raises:
+            ValueError: if the label is empty.
+            DuplicateLabel: if another entry already uses the label.
+        """
+        label = entry.label.strip()
+        if not label:
+            raise ValueError("label cannot be empty")
+        if self.has_label(label):
+            raise DuplicateLabel(label)
+        self._entries.append(replace(entry, label=label))
+
+    def indexes_of(self, label: str) -> list[int]:
+        """
+        Positions of the entries using `label` (case-insensitive, whole label).
+
+        New vaults have at most one match. Vaults created before labels
+        were unique may still contain duplicates, so this returns a list.
+        """
+        key = _label_key(label)
+        return [i for i, e in enumerate(self._entries) if _label_key(e.label) == key]
 
     def remove(self, label: str) -> int:
-        """Remove all entries with the exact given label. Returns count removed."""
+        """
+        Remove the entries using `label` (case-insensitive, whole label).
+        Returns how many were removed: 0 or 1, or more for legacy duplicates.
+        """
+        key = _label_key(label)
         before = len(self._entries)
-        self._entries = [e for e in self._entries if e.label != label]
+        self._entries = [e for e in self._entries if _label_key(e.label) != key]
         return before - len(self._entries)
 
     def remove_at(self, index: int) -> Entry:
@@ -249,6 +304,7 @@ class Vault:
             IndexError: if `index` is out of range.
             ValueError: if the new label or password is empty.
             NothingToChange: if every given value equals the current one.
+            DuplicateLabel: if the new label is used by another entry.
         """
         if not 0 <= index < len(self._entries):
             raise IndexError(f"no entry at index {index}")
@@ -258,6 +314,14 @@ class Vault:
             label = label.strip()
             if not label:
                 raise ValueError("label cannot be empty")
+            # Clash only with OTHER entries: renaming "github" to "GitHub"
+            # (same entry, different case) must stay allowed.
+            key = _label_key(label)
+            if any(
+                _label_key(e.label) == key
+                for i, e in enumerate(self._entries) if i != index
+            ):
+                raise DuplicateLabel(label)
         if password is not None and not password:
             raise ValueError("password cannot be empty")
 

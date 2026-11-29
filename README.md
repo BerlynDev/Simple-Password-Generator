@@ -96,14 +96,20 @@ The vault lives at `~/.pwgen/vault.json` by default. Override with
 | `init`            | Create a new vault. Prompts for the master password twice |
 | `add <label>`     | Generate a password and store it under `<label>`. Add `--password` to type your own instead (hidden prompt) |
 | `list`            | Show all entries (passwords are NOT printed)              |
-| `get <label>`     | Show the password for entries matching `<label>`          |
-| `edit <label>`    | Change an entry (exact label match). Only the flags you pass change: `--new-label`, `--username`, `--notes`, and either `--password` (hidden prompt) or `--generate` |
-| `remove <label>`  | Delete entries with an exact label match                  |
+| `get <text>`      | Show the password for every entry whose label contains `<text>` |
+| `edit <label>`    | Change an entry. Only the flags you pass change: `--new-label`, `--username`, `--notes`, and either `--password` (hidden prompt) or `--generate` |
+| `remove <label>`  | Delete the entry with that label                          |
 | `gen`             | Generate a password, do not save                          |
 | `import-csv <f>`  | Import the legacy `SavedPws.csv` format (one pw per line) |
 | `gui`             | Launch the Tkinter window                                 |
 
 Run `python pg.py <command> --help` for full flag reference.
+
+**Labels are unique and case-insensitive.** `GitHub`, `github` and
+` github ` all name the same entry, so `edit github` and `remove GITHUB`
+both find it, and adding a second `github` is refused (use `edit`
+instead). Vaults created before this rule may still contain duplicates;
+they open normally, and you can rename the extras in the GUI.
 
 ## Vault file format
 
@@ -134,7 +140,7 @@ pwgen/
 ├── storage.py      Encrypted vault (Fernet + PBKDF2).
 ├── cli.py          argparse subcommands.
 └── gui.py          Tkinter window. Wraps the same backend.
-tests/              pytest suite — 77 tests covering all of the above.
+tests/              pytest suite — 91 tests covering all of the above.
 pg.py               Tiny entry point.
 ```
 

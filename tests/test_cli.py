@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from pwgen.cli import main
+from pwgen.storage import Entry, Vault
 
 
 def _stub_getpass(*answers: str):
@@ -379,16 +380,91 @@ def test_edit_missing_label(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert "no entry" in str(exc.value.code)
 
 
-def test_edit_refuses_ambiguous_label(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_edit_refuses_ambiguous_legacy_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # A vault from before labels were unique: two "github" entries.
+    # (add() refuses duplicates now, so plant the second one directly.)
     vault = tmp_path / "v.json"
     _init_with_entry(vault, monkeypatch)
-    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
-    main(["--vault", str(vault), "add", "github"])           # duplicate label
+    v = Vault.open(vault, "m")
+    v._entries.append(Entry(label="GitHub", password="other"))
+    v.save()
 
     monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
     with pytest.raises(SystemExit) as exc:
         main(["--vault", str(vault), "edit", "github", "--username", "x"])
     assert "2 entries" in str(exc.value.code)
+
+
+def test_add_duplicate_label_fails_before_password_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    _init_with_entry(vault, monkeypatch)
+
+    # Only the master password is available: asking for the entry password
+    # would pop from an empty queue and fail the test.
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(vault), "add", "GitHub", "--password"])
+    assert "already exists" in str(exc.value.code)
+    assert len(Vault.open(vault, "m").list_all()) == 1
+
+
+def test_add_empty_label_is_rejected_before_unlock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr("getpass.getpass", _must_not_prompt)
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(tmp_path / "v.json"), "add", "   "])
+    assert "empty" in str(exc.value.code)
+
+
+def test_edit_and_remove_match_label_case_insensitively(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    _init_with_entry(vault, monkeypatch)                     # label "github"
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "edit", "GITHUB", "--username", "x"])
+    assert Vault.open(vault, "m").list_all()[0].username == "x"
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "remove", "GitHub"])
+    assert Vault.open(vault, "m").list_all() == []
+
+
+def test_edit_rename_onto_existing_label_is_a_clean_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    _init_with_entry(vault, monkeypatch)
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "add", "gmail"])
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(vault), "edit", "gmail", "--new-label", "GitHub"])
+    assert "already exists" in str(exc.value.code)
+
+
+def test_import_csv_twice_keeps_labels_unique(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    csv = tmp_path / "SavedPws.csv"
+    csv.write_text("one\ntwo\n", encoding="utf-8")
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
+    main(["--vault", str(vault), "init"])
+
+    for _ in range(2):
+        monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+        main(["--vault", str(vault), "import-csv", str(csv)])
+
+    labels = [e.label for e in Vault.open(vault, "m").list_all()]
+    assert labels == ["imported-1", "imported-2", "imported-3", "imported-4"]
 
 
 def test_edit_with_same_value_is_a_clean_error(
