@@ -7,6 +7,10 @@ The GUI is a thin wrapper around the same backend the CLI uses
 (generator, storage, strength). It contains zero password logic of
 its own — that's the point of the layering.
 
+Auto-lock: after AUTO_LOCK_MINUTES without keyboard/mouse activity
+(or Vault > Lock now, Ctrl+L) the window hides, the decrypted vault is
+dropped from memory and the master password is asked for again.
+
 Known limitation: PBKDF2 (~0.5s) runs on the main thread, so the
 window briefly freezes when unlocking or saving. A real app would
 run that in a background thread and show a spinner.
@@ -25,6 +29,7 @@ from pwgen.generator import (
     generate,
     generate_passphrase,
 )
+from pwgen.session import AUTO_LOCK_MINUTES, IdleTimer, filter_entries
 from pwgen.storage import (
     CorruptedVault,
     DuplicateLabel,
@@ -58,6 +63,9 @@ SEPARATORS = {
 
 # Copied passwords are wiped from the clipboard after this many seconds.
 CLIPBOARD_CLEAR_SECONDS = 30
+
+# How often (ms) to check whether the idle timeout has passed.
+IDLE_CHECK_MS = 5_000
 
 
 # ---------------------------------------------------------------------------
@@ -93,25 +101,34 @@ def _unlock_or_create(vault_path: Path) -> Vault:
         vault_path.parent.mkdir(parents=True, exist_ok=True)
         return Vault.create(vault_path, pw1)
 
-    # Existing vault — try up to 3 times.
+    vault = _ask_and_open(vault_path, "Unlock vault", f"Master password for {vault_path.name}:")
+    if vault is None:
+        raise SystemExit
+    return vault
+
+
+def _ask_and_open(vault_path: Path, title: str, prompt: str) -> Vault | None:
+    """
+    Ask for the master password (up to 3 tries) and open the vault.
+
+    Returns None if the user cancels, gets it wrong 3 times, or the file
+    is corrupted (an error has been shown in the last two cases). Used at
+    startup and when unlocking again after an auto-lock.
+    """
     for _attempt in range(3):
-        pw = simpledialog.askstring(
-            "Unlock vault",
-            f"Master password for {vault_path.name}:",
-            show="*",
-        )
+        pw = simpledialog.askstring(title, prompt, show="*")
         if pw is None:                  # user clicked Cancel
-            raise SystemExit
+            return None
         try:
             return Vault.open(vault_path, pw)
         except WrongMasterPassword:
             messagebox.showerror("Wrong password", "Try again.")
         except CorruptedVault as e:
             messagebox.showerror("Corrupted vault", str(e))
-            raise SystemExit from None
+            return None
 
     messagebox.showerror("Locked out", "Too many wrong attempts.")
-    raise SystemExit
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -126,9 +143,17 @@ class App:
     `_on_save_entry`. Tkinter calls them via `command=...` callbacks.
     """
 
-    def __init__(self, root: tk.Tk, vault: Vault, vault_path: Path):
+    def __init__(
+        self,
+        root: tk.Tk,
+        vault: Vault,
+        vault_path: Path,
+        lock_after_seconds: float = AUTO_LOCK_MINUTES * 60,
+    ):
         self.root = root
-        self.vault = vault
+        # None while locked: the decrypted entries and the key are dropped,
+        # not just hidden. See the `vault` property and lock().
+        self._vault: Vault | None = vault
         self.vault_path = vault_path
 
         # State variables — mirror the widgets they're bound to.
@@ -144,6 +169,16 @@ class App:
         self.username_var = tk.StringVar()
         self.notes_var = tk.StringVar()
         self.status_var = tk.StringVar()
+        self.search_var = tk.StringVar()
+
+        # Secondary windows (edit dialog, password reveal) to close on lock.
+        self._dialogs: list[tk.Toplevel] = []
+        self._closed = False        # set once the main window is destroyed
+
+        # Auto-lock: any key press, click or mouse move counts as activity.
+        self.idle = IdleTimer(lock_after_seconds)
+        for event in ("<KeyPress>", "<ButtonPress>", "<Motion>"):
+            self.root.bind_all(event, lambda _e: self.idle.touch(), add="+")
 
         # Clipboard auto-clear state (see _copy_to_clipboard).
         self._clipboard_timer: str | None = None    # id returned by root.after()
@@ -152,6 +187,20 @@ class App:
         self._build_ui()
         self._refresh_entries()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.after(IDLE_CHECK_MS, self._check_idle)
+
+    @property
+    def vault(self) -> Vault:
+        """The unlocked vault. Every action goes through here."""
+        if self._vault is None:
+            # Can't happen through the UI (the window is hidden while
+            # locked); fail loudly if some code path forgets that.
+            raise RuntimeError("vault is locked")
+        return self._vault
+
+    @property
+    def locked(self) -> bool:
+        return self._vault is None
 
     # --- layout ---
 
@@ -165,10 +214,16 @@ class App:
         menubar = tk.Menu(self.root)
         vault_menu = tk.Menu(menubar, tearoff=False)
         vault_menu.add_command(
+            label="Lock now", accelerator="Ctrl+L", command=self.lock,
+        )
+        vault_menu.add_separator()
+        vault_menu.add_command(
             label="Change master password…", command=self._on_change_master,
         )
         menubar.add_cascade(label="Vault", menu=vault_menu)
         self.root.config(menu=menubar)
+        self.root.bind("<Control-l>", lambda _e: self.lock())
+        self.root.bind("<Control-f>", lambda _e: self._focus_search())
 
         # Use ttk for native-looking widgets.
         # We use grid inside each LabelFrame, pack between LabelFrames.
@@ -256,6 +311,18 @@ class App:
         # --- entries list ---
         listf = ttk.LabelFrame(self.root, text="Stored entries", padding=8)
         listf.pack(fill="both", expand=True, padx=8, pady=4)
+
+        searchf = ttk.Frame(listf)
+        searchf.pack(fill="x", pady=(0, 6))
+        ttk.Label(searchf, text="Search:").pack(side="left")
+        self.search_entry = ttk.Entry(searchf, textvariable=self.search_var)
+        self.search_entry.pack(side="left", fill="x", expand=True, padx=4)
+        ttk.Button(
+            searchf, text="Clear", command=lambda: self.search_var.set(""),
+        ).pack(side="left")
+        # Filter as you type; Escape clears the box.
+        self.search_var.trace_add("write", lambda *_: self._refresh_entries())
+        self.search_entry.bind("<Escape>", lambda _e: self.search_var.set(""))
 
         # Treeview = a multi-column list with selection.
         cols = ("label", "username", "length", "created")
@@ -361,13 +428,11 @@ class App:
         entry = self._selected_entry()
         if entry is None:
             return
-        # Use a messagebox to display, and copy to clipboard for convenience.
+        # Copy for convenience, and show it in a small window of our own.
+        # (Not a messagebox: those are native dialogs we can't close, so a
+        # revealed password would stay on screen after an auto-lock.)
         self._copy_to_clipboard(entry.password)
-        messagebox.showinfo(
-            f"Password for {entry.label}",
-            f"{entry.password}\n\n(also copied to clipboard — "
-            f"cleared automatically in {CLIPBOARD_CLEAR_SECONDS} s)",
-        )
+        RevealDialog(self, entry)
 
     def _on_edit(self, _event: object = None) -> None:
         """Open the edit dialog for the selected row (button or double-click)."""
@@ -516,7 +581,73 @@ class App:
         if self._clipboard_timer is not None:
             self.root.after_cancel(self._clipboard_timer)
             self._clear_clipboard()
+        self._closed = True
         self.root.destroy()
+
+    # --- locking ---
+
+    def _check_idle(self) -> None:
+        """Runs every IDLE_CHECK_MS: lock once the idle timeout has passed."""
+        if self._closed:
+            return
+        if not self.locked and self.idle.expired() and not self._foreign_grab():
+            self.lock(reason=f"Locked after {AUTO_LOCK_MINUTES} minutes of inactivity.")
+        if not self._closed:                    # lock() may have quit the app
+            self.root.after(IDLE_CHECK_MS, self._check_idle)
+
+    def _foreign_grab(self) -> bool:
+        """
+        True while a modal prompt we don't manage is open (e.g. the
+        change-master-password dialogs). Locking underneath it would leave
+        that flow in a confusing state, so we wait until it closes.
+        """
+        grab = self.root.grab_current()
+        return grab is not None and grab not in self._dialogs
+
+    def lock(self, reason: str = "Vault locked.") -> None:
+        """
+        Hide everything, forget the decrypted vault, then ask to unlock.
+
+        Nothing is lost: every change is saved to disk the moment it's
+        made. Only an edit dialog that was open with unsaved changes is
+        discarded.
+        """
+        if self.locked:
+            return
+        for win in self._dialogs:
+            if win.winfo_exists():
+                win.destroy()
+        self._dialogs.clear()
+        if self._clipboard_timer is not None:
+            self.root.after_cancel(self._clipboard_timer)
+            self._clear_clipboard()
+        self.password_var.set("")
+        self.strength_var.set("(generate a password)")
+        self.search_var.set("")
+        self._vault = None                      # drop key + entries from memory
+        self._refresh_entries()                 # empty the list
+        self.root.withdraw()
+
+        vault = _ask_and_open(self.vault_path, "Vault locked", f"{reason}\nMaster password:")
+        if vault is None:
+            self._closed = True
+            self.root.destroy()                 # cancelled / failed: quit
+            return
+        self._vault = vault
+        self._refresh_entries()
+        self.status_var.set("Unlocked.")
+        self.idle.touch()
+        self.root.deiconify()
+
+    def register_dialog(self, win: tk.Toplevel) -> None:
+        """Track a secondary window so lock() can close it."""
+        # Forget windows the user already closed, so the list doesn't grow.
+        self._dialogs = [w for w in self._dialogs if w.winfo_exists()]
+        self._dialogs.append(win)
+
+    def _focus_search(self) -> None:
+        self.search_entry.focus_set()
+        self.search_entry.select_range(0, "end")
 
     def _selected_entry(self) -> Entry | None:
         """Return the Entry object behind the currently-selected tree row, or None."""
@@ -529,16 +660,25 @@ class App:
         return self.vault.list_all()[idx]
 
     def _refresh_entries(self) -> None:
-        """Rebuild the tree from the vault's current entries."""
+        """Rebuild the tree from the vault's entries matching the search box."""
         # Clear all existing rows.
         for row in self.tree.get_children():
             self.tree.delete(row)
-        # Insert each entry. iid=str(idx) lets us recover the index on selection.
-        for idx, e in enumerate(self.vault.list_all()):
+        if self.locked:
+            return
+        entries = self.vault.list_all()
+        shown = filter_entries(entries, self.search_var.get())
+        # iid = position in the FULL list (not in the filtered view), so
+        # selection -> index stays correct while a search is active.
+        for idx, e in shown:
             self.tree.insert(
                 "", "end", iid=str(idx),
                 values=(e.label, e.username, e.length, e.created_at),
             )
+        if self.search_var.get().strip():
+            self.status_var.set(f"Showing {len(shown)} of {len(entries)} entries.")
+        elif self.status_var.get().startswith("Showing "):
+            self.status_var.set("")             # search cleared
 
 
 # ---------------------------------------------------------------------------
@@ -558,6 +698,7 @@ class EditDialog:
         self.index = index
 
         self.win = tk.Toplevel(app.root)
+        app.register_dialog(self.win)      # closed automatically on lock
         self.win.title(f"Edit '{entry.label}'")
         self.win.transient(app.root)    # stays on top of the main window
         self.win.resizable(False, False)
@@ -643,10 +784,41 @@ class EditDialog:
             return
         self.app.vault.save()
         self.app._refresh_entries()
-        # Keep the edited row selected so the user sees what changed.
-        self.app.tree.selection_set(str(self.index))
+        # Keep the edited row selected so the user sees what changed —
+        # unless the edit moved it out of the current search results.
+        if self.app.tree.exists(str(self.index)):
+            self.app.tree.selection_set(str(self.index))
         self.app.status_var.set("Entry updated.")
         self.win.destroy()
+
+
+class RevealDialog:
+    """Small window showing one password. Closed automatically on lock."""
+
+    def __init__(self, app: App, entry: Entry):
+        self.win = tk.Toplevel(app.root)
+        app.register_dialog(self.win)
+        self.win.title(f"Password for {entry.label}")
+        self.win.transient(app.root)
+        self.win.resizable(False, False)
+
+        f = ttk.Frame(self.win, padding=12)
+        f.pack(fill="both", expand=True)
+        # A read-only Entry instead of a Label: the text can be selected.
+        value = tk.StringVar(value=entry.password)
+        ttk.Entry(
+            f, textvariable=value, state="readonly", font=("Courier", 11),
+            width=max(20, min(len(entry.password) + 2, 60)),
+        ).pack(fill="x")
+        ttk.Label(
+            f, foreground="gray",
+            text=f"Also copied to the clipboard — cleared in {CLIPBOARD_CLEAR_SECONDS} s.",
+        ).pack(anchor="w", pady=(6, 0))
+        ttk.Button(f, text="Close", command=self.win.destroy).pack(anchor="e", pady=(8, 0))
+
+        self.win.bind("<Escape>", lambda _e: self.win.destroy())
+        self.win.bind("<Return>", lambda _e: self.win.destroy())
+        self.win.focus_set()
 
 
 # ---------------------------------------------------------------------------
