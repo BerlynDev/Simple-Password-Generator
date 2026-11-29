@@ -14,6 +14,11 @@ no server — your vault is one file on your machine.
   module (not `random`).
 - **Three character sets**: alphabetic only, alphanumeric, full ASCII with
   punctuation. Choose at generation time.
+- **Passphrases** (diceware-style): random words from the
+  [EFF Large Wordlist](https://www.eff.org/dice), e.g.
+  `cradle-unwound-geology-stoic-reptile-clammy`. Six words ≈ 77.5 bits —
+  as strong as a 12-character random password, but easy to remember and
+  type. Ideal for the master password.
 - **Entropy meter**: every generated password reports its strength in bits
   and a coarse label (weak / fair / strong / very_strong).
 - **Encrypted vault** using Fernet (AES-128-CBC + HMAC-SHA256) with
@@ -104,6 +109,8 @@ python pg.py list                                     # list all entries
 python pg.py get github                               # show the password
 python pg.py edit github --generate                   # rotate the password
 python pg.py gen --show-strength                      # generate without saving
+python pg.py gen --passphrase                         # 6 random words
+python pg.py add wifi --words 5 --separator " "       # passphrase entry
 python pg.py --help                                   # see every command
 ```
 
@@ -177,6 +184,11 @@ runs it with no arguments — it can't pass the `gui` subcommand to
 | `edit <label>`    | Change an entry. Only the flags you pass change: `--new-label`, `--username`, `--notes`, and either `--password` (hidden prompt) or `--generate` |
 | `remove <label>`  | Delete the entry with that label                          |
 | `gen`             | Generate a password, do not save                          |
+
+`add`, `gen` and `edit --generate` share the generation options:
+`--length` and `--charset` for character passwords, or `--passphrase`,
+`--words N` (4–20, default 6), `--separator` and `--capitalize` for
+passphrases. Any passphrase option switches to passphrase mode.
 | `import-csv <f>`  | Import the legacy `SavedPws.csv` format (one pw per line) |
 | `gui`             | Launch the Tkinter window                                 |
 
@@ -212,7 +224,8 @@ add Argon2id support without breaking older vaults.
 
 ```
 pwgen/
-├── generator.py    Pure password generation. Uses `secrets`.
+├── generator.py    Pure password and passphrase generation. Uses `secrets`.
+├── wordlist.py     The EFF Large Wordlist (7776 words), for passphrases.
 ├── strength.py     Entropy estimation in bits.
 ├── storage.py      Encrypted vault (Fernet + PBKDF2).
 ├── cli.py          argparse subcommands.
@@ -248,3 +261,9 @@ not tested at the widget level — the layers underneath are.
 ## License
 
 See [LICENSE](LICENSE).
+
+The passphrase wordlist in `pwgen/wordlist.py` is the
+[EFF Large Wordlist](https://www.eff.org/dice) by Joseph Bonneau,
+Electronic Frontier Foundation (2016), used under
+[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/us/). The dice
+numbers were removed; the words are unchanged.

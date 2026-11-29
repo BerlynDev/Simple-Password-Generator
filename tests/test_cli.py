@@ -16,6 +16,7 @@ import pytest
 
 from pwgen.cli import main
 from pwgen.storage import Entry, Vault
+from pwgen.wordlist import WORDS
 
 
 def _stub_getpass(*answers: str):
@@ -552,3 +553,112 @@ def test_weak_master_password_warns_but_is_allowed(
     assert "looks weak" in err
     assert "Master password changed" in err
     Vault.open(vault, "hunter2")
+
+
+# --- passphrases -------------------------------------------------------------
+
+def _is_passphrase(pw: str, words: int, separator: str = "-") -> bool:
+    parts = pw.split(separator)
+    return len(parts) == words and all(p.lower() in WORDS for p in parts)
+
+
+def test_gen_passphrase_defaults(capsys: pytest.CaptureFixture):
+    main(["gen", "--passphrase", "--show-strength"])
+    out, err = capsys.readouterr()
+    assert _is_passphrase(out.strip(), 6)
+    assert "77.5 bits (strong)" in err
+
+
+@pytest.mark.parametrize("argv, words, sep", [
+    (["--words", "4"], 4, "-"),                       # --words implies --passphrase
+    (["--separator", "."], 6, "."),                   # so does --separator
+    (["--words", "5", "--separator", " "], 5, " "),
+])
+def test_gen_passphrase_options(argv, words, sep, capsys: pytest.CaptureFixture):
+    main(["gen", *argv])
+    assert _is_passphrase(capsys.readouterr().out.rstrip("\n"), words, sep)
+
+
+def test_gen_capitalize(capsys: pytest.CaptureFixture):
+    main(["gen", "--capitalize"])
+    parts = capsys.readouterr().out.strip().split("-")
+    assert len(parts) == 6
+    assert all(p[0].isupper() for p in parts)
+
+
+@pytest.mark.parametrize("argv", [
+    ["--words", "3"],
+    ["--words", "21"],
+    ["--separator", "x"],
+])
+def test_gen_bad_passphrase_options_are_usage_errors(argv):
+    with pytest.raises(SystemExit) as exc:
+        main(["gen", *argv])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("argv", [
+    ["--words", "6", "--length", "20"],
+    ["--passphrase", "--charset", "alpha"],
+])
+def test_gen_mixing_passphrase_and_character_options_fails(argv):
+    with pytest.raises(SystemExit) as exc:
+        main(["gen", *argv])
+    assert "--length/--charset" in str(exc.value.code)
+
+
+def test_add_with_passphrase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
+    main(["--vault", str(vault), "init"])
+    capsys.readouterr()
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "add", "wifi", "--words", "5", "--separator", " "])
+    printed = capsys.readouterr().out.rstrip("\n")
+
+    assert _is_passphrase(printed, 5, " ")
+    assert Vault.open(vault, "m").list_all()[0].password == printed
+
+
+def test_add_password_flag_with_generation_options_fails_before_unlock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr("getpass.getpass", _must_not_prompt)
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(tmp_path / "v.json"), "add", "x", "--password", "--words", "6"])
+    assert "don't apply" in str(exc.value.code)
+
+
+def test_edit_generate_passphrase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    _init_with_entry(vault, monkeypatch)
+    capsys.readouterr()
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "edit", "github", "--generate", "--passphrase"])
+    printed = capsys.readouterr().out.strip()
+
+    assert _is_passphrase(printed, 6)
+    assert Vault.open(vault, "m").list_all()[0].password == printed
+
+
+def test_edit_words_without_generate_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr("getpass.getpass", _must_not_prompt)
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(tmp_path / "v.json"), "edit", "github", "--words", "6"])
+    assert "--generate" in str(exc.value.code)
+
+
+def test_weak_master_warning_suggests_passphrase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
+    main(["--vault", str(tmp_path / "v.json"), "init"])
+    assert "pg.py gen --passphrase" in capsys.readouterr().err

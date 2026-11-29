@@ -69,3 +69,50 @@ def generate(length: int, charset: Charset = Charset.FULL) -> str:
     #     iSPG = iSPG + str(random.choice(AllCharacters))
     # The bug-free, secure equivalent is one line:
     return "".join(secrets.choice(pool) for _ in range(length))
+
+
+# --- passphrases ------------------------------------------------------------
+# A passphrase is N words picked at random from a fixed list, e.g.
+# "cradle-unwound-geology-stoic-reptile-clammy". Each word from the
+# 7776-word EFF list adds log2(7776) ≈ 12.9 bits, so 6 words ≈ 77.5 bits:
+# as strong as a 12-character random password, but far easier to remember
+# and to type — which is exactly what a MASTER password needs.
+#
+# The security comes only from the random choice of words. An attacker is
+# assumed to know the list, the separator and the capitalization rule.
+
+MIN_WORDS = 4         # 4 words ≈ 51.7 bits: the floor for anything useful
+MAX_WORDS = 20        # sanity cap for user input
+DEFAULT_WORDS = 6     # ≈ 77.5 bits — the EFF's recommendation
+
+
+def generate_passphrase(
+    words: int = DEFAULT_WORDS,
+    separator: str = "-",
+    capitalize: bool = False,
+) -> str:
+    """
+    Generate a passphrase of `words` random words from the EFF wordlist.
+
+    `capitalize=True` uppercases each word's first letter, for sites that
+    demand an uppercase letter. It adds no real strength (the attacker
+    knows the rule) — it's only there to satisfy password policies.
+
+    Raises:
+        ValueError: if `words` is out of range, or the separator contains
+            letters (it would blur the word boundaries, e.g. "s" between
+            "cat" and "tack" reads as "catstack").
+    """
+    # Imported here, not at the top: the list is ~60 KB of text, and plain
+    # character passwords (the common case) never need it.
+    from pwgen.wordlist import WORDS
+
+    if not MIN_WORDS <= words <= MAX_WORDS:
+        raise ValueError(f"words must be between {MIN_WORDS} and {MAX_WORDS}, got {words}")
+    if any(c.isalpha() for c in separator):
+        raise ValueError(f"separator can't contain letters, got {separator!r}")
+
+    chosen = [secrets.choice(WORDS) for _ in range(words)]
+    if capitalize:
+        chosen = [w.capitalize() for w in chosen]
+    return separator.join(chosen)

@@ -13,7 +13,15 @@ import getpass
 import sys
 from pathlib import Path
 
-from pwgen.generator import MIN_LENGTH, Charset, generate
+from pwgen.generator import (
+    DEFAULT_WORDS,
+    MAX_WORDS,
+    MIN_LENGTH,
+    MIN_WORDS,
+    Charset,
+    generate,
+    generate_passphrase,
+)
 from pwgen.storage import (
     CorruptedVault,
     Entry,
@@ -21,7 +29,12 @@ from pwgen.storage import (
     VaultError,
     WrongMasterPassword,
 )
-from pwgen.strength import classify, entropy_for_generated, looks_weak
+from pwgen.strength import (
+    classify,
+    entropy_for_generated,
+    entropy_for_passphrase,
+    looks_weak,
+)
 
 # Default vault location: ~/.pwgen/vault.json (cross-platform via Path.home).
 DEFAULT_VAULT = Path.home() / ".pwgen" / "vault.json"
@@ -37,6 +50,7 @@ CHARSET_NAMES = {
 # Defaults for generated passwords (add, gen, edit --generate).
 DEFAULT_LENGTH = 20
 DEFAULT_CHARSET = "full"
+DEFAULT_SEPARATOR = "-"
 
 
 # ---------------------------------------------------------------------------
@@ -75,8 +89,9 @@ def _warn_if_weak_master(password: str) -> None:
     """
     if looks_weak(password):
         print(
-            "warning: this master password looks weak. A long passphrase "
-            "(4+ random words) is much harder to crack.",
+            "warning: this master password looks weak. A passphrase of random "
+            "words is much harder to crack and easy to remember; "
+            "try `pg.py gen --passphrase`.",
             file=sys.stderr,
         )
 
@@ -93,6 +108,93 @@ def _length(value: str) -> int:
     if n < MIN_LENGTH:
         raise argparse.ArgumentTypeError(f"must be at least {MIN_LENGTH}, got {n}")
     return n
+
+
+def _words(value: str) -> int:
+    """argparse `type=` for --words: an int in [MIN_WORDS, MAX_WORDS]."""
+    try:
+        n = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
+    if not MIN_WORDS <= n <= MAX_WORDS:
+        raise argparse.ArgumentTypeError(
+            f"must be between {MIN_WORDS} and {MAX_WORDS}, got {n}"
+        )
+    return n
+
+
+def _separator(value: str) -> str:
+    """argparse `type=` for --separator: no letters (they'd blur word boundaries)."""
+    if any(c.isalpha() for c in value):
+        raise argparse.ArgumentTypeError(f"can't contain letters, got {value!r}")
+    return value
+
+
+def _add_generation_options(parser: argparse.ArgumentParser) -> None:
+    """
+    The flags that control generated passwords, shared by add, edit and gen.
+
+    All default to None (not to the real defaults) so we can tell "not
+    given" apart from "given with the default value" — needed to reject
+    combinations like --length together with --words.
+    """
+    g = parser.add_argument_group("password generation")
+    g.add_argument(
+        "--length", type=_length,
+        help=f"Number of characters (default: {DEFAULT_LENGTH})",
+    )
+    g.add_argument(
+        "--charset", choices=list(CHARSET_NAMES),
+        help=f"Characters to use (default: {DEFAULT_CHARSET})",
+    )
+    g.add_argument(
+        "--passphrase", action="store_true",
+        help="Random words instead of characters, e.g. cradle-unwound-geology-stoic",
+    )
+    g.add_argument(
+        "--words", type=_words,
+        help=f"Words in the passphrase (default: {DEFAULT_WORDS}); implies --passphrase",
+    )
+    g.add_argument(
+        "--separator", type=_separator,
+        help=f"Between words (default: '{DEFAULT_SEPARATOR}'); implies --passphrase",
+    )
+    g.add_argument(
+        "--capitalize", action="store_true",
+        help="Capitalize each word (for sites that demand uppercase); implies --passphrase",
+    )
+
+
+def _wants_passphrase(args: argparse.Namespace) -> bool:
+    return bool(
+        args.passphrase or args.words is not None
+        or args.separator is not None or args.capitalize
+    )
+
+
+def _generation_options_given(args: argparse.Namespace) -> bool:
+    return _wants_passphrase(args) or args.length is not None or args.charset is not None
+
+
+def _check_generation_options(args: argparse.Namespace) -> None:
+    """Reject contradictory flags. Call BEFORE unlocking the vault (it's slow)."""
+    if _wants_passphrase(args) and (args.length is not None or args.charset is not None):
+        raise SystemExit(
+            "error: --length/--charset are for character passwords; "
+            "for a passphrase use --words/--separator/--capitalize"
+        )
+
+
+def _generate_from_args(args: argparse.Namespace) -> tuple[str, float]:
+    """Generate a password as the flags describe. Returns (password, entropy bits)."""
+    if _wants_passphrase(args):
+        words = args.words or DEFAULT_WORDS
+        separator = DEFAULT_SEPARATOR if args.separator is None else args.separator
+        password = generate_passphrase(words, separator, args.capitalize)
+        return password, entropy_for_passphrase(words)
+    length = args.length or DEFAULT_LENGTH
+    charset = CHARSET_NAMES[args.charset or DEFAULT_CHARSET]
+    return generate(length, charset), entropy_for_generated(length, charset)
 
 
 def _open_vault(args: argparse.Namespace) -> Vault:
@@ -150,6 +252,12 @@ def cmd_add(args: argparse.Namespace) -> None:
     """Add an entry. Generates a password unless --password is given."""
     if not args.label.strip():
         raise SystemExit("error: label cannot be empty")
+    if args.password and _generation_options_given(args):
+        raise SystemExit(
+            "error: --password types your own password; "
+            "generation options (--length, --words, ...) don't apply"
+        )
+    _check_generation_options(args)
     v = _open_vault(args)
     # Check BEFORE prompting for (or generating) the password, so the user
     # doesn't type a new password twice only to be told the label is taken.
@@ -161,7 +269,7 @@ def cmd_add(args: argparse.Namespace) -> None:
     if args.password:
         password = _read_secret(f"Password for '{args.label}': ", confirm=True)
     else:
-        password = generate(args.length, CHARSET_NAMES[args.charset])
+        password, _bits = _generate_from_args(args)
     entry = Entry(
         label=args.label,
         username=args.username or "",
@@ -216,8 +324,12 @@ def cmd_edit(args: argparse.Namespace) -> None:
     """
     # Check the flags BEFORE the slow master-password unlock, so mistakes
     # fail instantly.
-    if (args.length is not None or args.charset is not None) and not args.generate:
-        raise SystemExit("error: --length/--charset only apply together with --generate")
+    if _generation_options_given(args) and not args.generate:
+        raise SystemExit(
+            "error: generation options (--length, --words, ...) "
+            "only apply together with --generate"
+        )
+    _check_generation_options(args)
     if not any([
         args.new_label is not None, args.username is not None,
         args.notes is not None, args.password, args.generate,
@@ -243,10 +355,7 @@ def cmd_edit(args: argparse.Namespace) -> None:
     if args.password:
         new_password = _read_secret(f"New password for '{args.label}': ", confirm=True)
     elif args.generate:
-        new_password = generate(
-            args.length or DEFAULT_LENGTH,
-            CHARSET_NAMES[args.charset or DEFAULT_CHARSET],
-        )
+        new_password, _bits = _generate_from_args(args)
 
     try:
         updated = v.update_at(
@@ -278,10 +387,10 @@ def cmd_remove(args: argparse.Namespace) -> None:
 
 def cmd_gen(args: argparse.Namespace) -> None:
     """Generate a password without saving (replacement for the original PG-1.py)."""
-    pw = generate(args.length, CHARSET_NAMES[args.charset])
+    _check_generation_options(args)
+    pw, bits = _generate_from_args(args)
     print(pw)  # stdout: the data
     if args.show_strength:
-        bits = entropy_for_generated(args.length, CHARSET_NAMES[args.charset])
         # stderr: the metadata
         print(f"# {bits:.1f} bits ({classify(bits).value})", file=sys.stderr)
 
@@ -349,14 +458,13 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("add", help="Add a new entry (generates a password)")
     s.add_argument("label", help="A name for this entry, e.g. 'github'")
     s.add_argument("--username", help="Username for this account")
-    s.add_argument("--length", type=_length, default=DEFAULT_LENGTH)
-    s.add_argument("--charset", choices=list(CHARSET_NAMES), default=DEFAULT_CHARSET)
     s.add_argument(
         "--password",
         action="store_true",
         help="Type your own password (hidden prompt) instead of generating one",
     )
     s.add_argument("--notes")
+    _add_generation_options(s)
     s.set_defaults(func=cmd_add)
 
     # edit
@@ -379,14 +487,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Replace the password with a newly generated one",
     )
-    s.add_argument(
-        "--length", type=_length,
-        help=f"With --generate (default: {DEFAULT_LENGTH})",
-    )
-    s.add_argument(
-        "--charset", choices=list(CHARSET_NAMES),
-        help=f"With --generate (default: {DEFAULT_CHARSET})",
-    )
+    _add_generation_options(s)
     s.set_defaults(func=cmd_edit)
 
     # change-master
@@ -412,8 +513,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # gen
     s = sub.add_parser("gen", help="Generate a password without saving it")
-    s.add_argument("--length", type=_length, default=DEFAULT_LENGTH)
-    s.add_argument("--charset", choices=list(CHARSET_NAMES), default=DEFAULT_CHARSET)
+    _add_generation_options(s)
     s.add_argument(
         "--show-strength",
         action="store_true",

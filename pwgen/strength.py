@@ -106,3 +106,15 @@ def looks_weak(password: str) -> bool:
     True rather than refuse.
     """
     return classify(estimate_entropy(password)) in (Strength.WEAK, Strength.FAIR)
+
+
+def entropy_for_passphrase(words: int) -> float:
+    """
+    Exact entropy of a passphrase we generated: words * log2(wordlist size).
+
+    Separator and capitalization add nothing: they're fixed rules the
+    attacker is assumed to know. Only the random word choices count.
+    """
+    from pwgen.wordlist import WORDS
+
+    return words * math.log2(len(WORDS))
