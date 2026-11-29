@@ -110,7 +110,16 @@ def cmd_init(args: argparse.Namespace) -> None:
 
 def cmd_add(args: argparse.Namespace) -> None:
     """Add an entry. Generates a password unless --password is given."""
+    if not args.label.strip():
+        raise SystemExit("error: label cannot be empty")
     v = _open_vault(args)
+    # Check BEFORE prompting for (or generating) the password, so the user
+    # doesn't type a new password twice only to be told the label is taken.
+    if v.has_label(args.label):
+        raise SystemExit(
+            f"error: an entry labelled '{args.label.strip()}' already exists "
+            f"(use `edit` to change it)"
+        )
     if args.password:
         password = _read_secret(f"Password for '{args.label}': ", confirm=True)
     else:
@@ -125,7 +134,7 @@ def cmd_add(args: argparse.Namespace) -> None:
     v.save()
     # Print the password to stdout so it can be piped/copied.
     # Confirmation goes to stderr to keep stdout clean for scripting.
-    print(f"Added '{args.label}'.", file=sys.stderr)
+    print(f"Added '{args.label.strip()}'.", file=sys.stderr)
     print(password)
 
 
@@ -161,7 +170,7 @@ def cmd_get(args: argparse.Namespace) -> None:
 
 def cmd_edit(args: argparse.Namespace) -> None:
     """
-    Change fields of the entry with an EXACT matching label.
+    Change fields of the entry with the given label (case-insensitive).
 
     Only the flags you pass are changed. The new password, if any, comes
     from a hidden prompt (--password) or is generated (--generate) — never
@@ -181,14 +190,15 @@ def cmd_edit(args: argparse.Namespace) -> None:
         )
 
     v = _open_vault(args)
-    indexes = [i for i, e in enumerate(v.list_all()) if e.label == args.label]
+    indexes = v.indexes_of(args.label)
     if not indexes:
         raise SystemExit(f"error: no entry with label '{args.label}'")
     if len(indexes) > 1:
+        # Only possible in vaults created before labels had to be unique.
         # Editing "one of them" at random would be worse than refusing.
         raise SystemExit(
-            f"error: {len(indexes)} entries are labelled '{args.label}'; "
-            "edit them in the GUI, or remove the duplicates first"
+            f"error: {len(indexes)} entries are labelled '{args.label}' "
+            "(from before labels had to be unique); rename them in the GUI first"
         )
 
     new_password: str | None = None
@@ -219,7 +229,7 @@ def cmd_edit(args: argparse.Namespace) -> None:
 
 
 def cmd_remove(args: argparse.Namespace) -> None:
-    """Remove all entries with an EXACT matching label."""
+    """Remove the entry with the given label (case-insensitive)."""
     v = _open_vault(args)
     n = v.remove(args.label)
     if n == 0:
@@ -260,7 +270,12 @@ def cmd_import_csv(args: argparse.Namespace) -> None:
 
     passwords = [line.strip() for line in lines if line.strip()]
     v = _open_vault(args)
-    for n, password in enumerate(passwords, start=1):
+    # Labels must be unique, so continue numbering after any existing
+    # imported-N (e.g. when the same kind of file is imported twice).
+    n = 1
+    for password in passwords:
+        while v.has_label(f"imported-{n}"):
+            n += 1
         v.add(Entry(
             label=f"imported-{n}",
             password=password,
@@ -309,7 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     # edit
     s = sub.add_parser(
         "edit",
-        help="Change an entry (exact label match); only the given fields change",
+        help="Change an entry (label is case-insensitive); only the given fields change",
     )
     s.add_argument("label", help="Current label of the entry")
     s.add_argument("--new-label", help="Rename the entry")
@@ -346,7 +361,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_get)
 
     # remove
-    s = sub.add_parser("remove", help="Remove entries with the given label (exact match)")
+    s = sub.add_parser("remove", help="Remove the entry with the given label (case-insensitive)")
     s.add_argument("label")
     s.set_defaults(func=cmd_remove)
 

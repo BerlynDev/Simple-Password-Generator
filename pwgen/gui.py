@@ -19,6 +19,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from pwgen.generator import Charset, generate
 from pwgen.storage import (
     CorruptedVault,
+    DuplicateLabel,
     Entry,
     NothingToChange,
     Vault,
@@ -242,12 +243,19 @@ class App:
         if not password:
             messagebox.showerror("Missing password", "Generate a password first.")
             return
-        self.vault.add(Entry(
-            label=label,
-            username=self.username_var.get(),
-            password=password,
-            notes=self.notes_var.get(),
-        ))
+        try:
+            self.vault.add(Entry(
+                label=label,
+                username=self.username_var.get(),
+                password=password,
+                notes=self.notes_var.get(),
+            ))
+        except DuplicateLabel as e:
+            messagebox.showerror(
+                "Label already used",
+                f"{e}.\n\nPick another label, or edit the existing entry.",
+            )
+            return
         self.vault.save()
         # Clear the input fields so the next entry starts blank.
         self.label_var.set("")
@@ -483,7 +491,7 @@ class EditDialog:
         except NothingToChange:
             self.win.destroy()          # Save with no edits = just close
             return
-        except ValueError as e:         # e.g. empty label or password
+        except (ValueError, DuplicateLabel) as e:   # empty field / label taken
             messagebox.showerror("Can't save", str(e), parent=self.win)
             return
         self.app.vault.save()
