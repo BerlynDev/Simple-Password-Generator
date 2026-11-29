@@ -160,3 +160,103 @@ def test_wrong_master_password_errors(
     monkeypatch.setattr("getpass.getpass", _stub_getpass("WRONG"))
     with pytest.raises(SystemExit):
         main(["--vault", str(vault), "list"])
+
+
+# --- friendly errors instead of tracebacks -------------------------------
+
+@pytest.mark.parametrize("bad", ["5", "abc", "-1"])
+def test_gen_rejects_bad_length_with_usage_error(
+    bad: str, capsys: pytest.CaptureFixture
+):
+    # argparse exits with code 2 and a short message — no traceback.
+    with pytest.raises(SystemExit) as exc:
+        main(["gen", "--length", bad])
+    assert exc.value.code == 2
+    _, err = capsys.readouterr()
+    assert "--length" in err
+    assert "Traceback" not in err
+
+
+def test_add_rejects_short_length_before_asking_for_master(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # Validation happens at parse time, so getpass is never called.
+    def must_not_prompt(_prompt=""):
+        raise AssertionError("should not prompt for a password")
+    monkeypatch.setattr("getpass.getpass", must_not_prompt)
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(tmp_path / "v.json"), "add", "x", "--length", "4"])
+    assert exc.value.code == 2
+
+
+def test_import_csv_missing_file_is_a_clean_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
+    main(["--vault", str(vault), "init"])
+
+    # No getpass stub needed: the file is checked BEFORE the master prompt.
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(vault), "import-csv", str(tmp_path / "nope.csv")])
+    assert "cannot read" in str(exc.value.code)
+
+
+def test_import_csv_adds_one_entry_per_non_empty_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    csv = tmp_path / "SavedPws.csv"
+    csv.write_text("first\n\n  second  \n", encoding="utf-8")
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
+    main(["--vault", str(vault), "init"])
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "import-csv", str(csv)])
+    _, err = capsys.readouterr()
+    assert "Imported 2" in err
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "get", "imported-2"])
+    out, _ = capsys.readouterr()
+    assert "password: second" in out
+
+
+# --- --password reads from a hidden prompt, never from argv --------------
+
+def test_add_with_password_flag_prompts_and_stores_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
+    main(["--vault", str(vault), "init"])
+
+    # master, then the entry password twice (confirm).
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "my-own-pw", "my-own-pw"))
+    main(["--vault", str(vault), "add", "bank", "--password"])
+    capsys.readouterr()
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "get", "bank"])
+    out, _ = capsys.readouterr()
+    assert "password: my-own-pw" in out
+
+
+def test_add_with_password_flag_rejects_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
+    main(["--vault", str(vault), "init"])
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "aaa", "bbb"))
+    with pytest.raises(SystemExit):
+        main(["--vault", str(vault), "add", "bank", "--password"])
+
+
+def test_password_value_on_command_line_is_rejected(tmp_path: Path):
+    # The old `--password VALUE` form must not silently work anymore:
+    # argparse sees VALUE as an unexpected extra argument.
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(tmp_path / "v.json"), "add", "bank", "--password", "s3cret"])
+    assert exc.value.code == 2

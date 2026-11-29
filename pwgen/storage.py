@@ -251,5 +251,27 @@ class Vault:
 
         # Atomic write pattern: temp file in same directory, then rename.
         tmp = self._path.with_suffix(self._path.suffix + ".tmp")
-        tmp.write_text(json.dumps(envelope, indent=2), encoding="utf-8")
-        os.replace(tmp, self._path)  # atomic on Windows and POSIX
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(json.dumps(envelope, indent=2))
+                f.flush()
+                # flush() only hands the data to the OS; fsync() forces it
+                # onto the disk. Without it, a power cut right after the
+                # rename could leave an empty or partial vault file.
+                os.fsync(f.fileno())
+            os.replace(tmp, self._path)  # atomic on Windows and POSIX
+        except BaseException:
+            # Don't leave a stray (encrypted, but useless) .tmp behind.
+            # The original vault is untouched because replace() never ran.
+            tmp.unlink(missing_ok=True)
+            raise
+
+        # On POSIX, the rename itself lives in the directory entry, which
+        # needs its own fsync to be durable. Windows has no equivalent
+        # (you can't open a directory as a file there), so skip it.
+        if os.name == "posix":
+            dir_fd = os.open(self._path.parent, os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)

@@ -33,6 +33,9 @@ CHARSET_NAMES = {
     "full":     Charset.FULL,
 }
 
+# Copied passwords are wiped from the clipboard after this many seconds.
+CLIPBOARD_CLEAR_SECONDS = 30
+
 
 # ---------------------------------------------------------------------------
 # unlock flow — runs before the main window appears
@@ -113,9 +116,15 @@ class App:
         self.label_var = tk.StringVar()
         self.username_var = tk.StringVar()
         self.notes_var = tk.StringVar()
+        self.status_var = tk.StringVar()
+
+        # Clipboard auto-clear state (see _copy_to_clipboard).
+        self._clipboard_timer: str | None = None    # id returned by root.after()
+        self._clipboard_secret: str | None = None   # what we put there
 
         self._build_ui()
         self._refresh_entries()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # --- layout ---
 
@@ -197,6 +206,11 @@ class App:
         ttk.Button(btns, text="Remove",        command=self._on_remove).pack(side="left", padx=4)
         ttk.Button(btns, text="Export…",       command=self._on_export).pack(side="right")
 
+        # --- status bar ---
+        ttk.Label(self.root, textvariable=self.status_var, foreground="gray").pack(
+            fill="x", padx=8, pady=(0, 4),
+        )
+
     # --- actions (callbacks fired by buttons) ---
 
     def _on_generate(self) -> None:
@@ -214,9 +228,7 @@ class App:
         pw = self.password_var.get()
         if not pw:
             return
-        # Tkinter has a built-in clipboard — no third-party deps.
-        self.root.clipboard_clear()
-        self.root.clipboard_append(pw)
+        self._copy_to_clipboard(pw)
 
     def _on_save_entry(self) -> None:
         label = self.label_var.get().strip()
@@ -245,11 +257,11 @@ class App:
         if entry is None:
             return
         # Use a messagebox to display, and copy to clipboard for convenience.
-        self.root.clipboard_clear()
-        self.root.clipboard_append(entry.password)
+        self._copy_to_clipboard(entry.password)
         messagebox.showinfo(
             f"Password for {entry.label}",
-            f"{entry.password}\n\n(also copied to clipboard)",
+            f"{entry.password}\n\n(also copied to clipboard — "
+            f"cleared automatically in {CLIPBOARD_CLEAR_SECONDS} s)",
         )
 
     def _on_remove(self) -> None:
@@ -287,6 +299,54 @@ class App:
         messagebox.showinfo("Exported", f"Wrote {len(self.vault.list_all())} entries to:\n{path}")
 
     # --- helpers ---
+
+    def _copy_to_clipboard(self, text: str) -> None:
+        """
+        Copy `text` and schedule the clipboard to be wiped.
+
+        Passwords left on the clipboard leak easily: clipboard-history
+        tools, sync to other devices, or simply pasting into the wrong
+        chat later. So we clear it after CLIPBOARD_CLEAR_SECONDS.
+        """
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self._clipboard_secret = text
+
+        # A new copy restarts the countdown instead of stacking timers.
+        if self._clipboard_timer is not None:
+            self.root.after_cancel(self._clipboard_timer)
+        self._clipboard_timer = self.root.after(
+            CLIPBOARD_CLEAR_SECONDS * 1000, self._clear_clipboard,
+        )
+        self.status_var.set(
+            f"Copied — clipboard clears in {CLIPBOARD_CLEAR_SECONDS} s",
+        )
+
+    def _clear_clipboard(self) -> None:
+        """Wipe the clipboard, but only if it still holds OUR password."""
+        self._clipboard_timer = None
+        try:
+            current = self.root.clipboard_get()
+        except tk.TclError:          # clipboard empty or non-text content
+            current = None
+        # If the user has since copied something else (a URL, some text),
+        # leave it alone — wiping it would be surprising and annoying.
+        if current is not None and current == self._clipboard_secret:
+            self.root.clipboard_clear()
+            # Tk only hands its clipboard to the OS lazily; update() makes
+            # sure the now-empty clipboard is published right away.
+            self.root.update()
+            self.status_var.set("Clipboard cleared.")
+        else:
+            self.status_var.set("")
+        self._clipboard_secret = None
+
+    def _on_close(self) -> None:
+        """Window closing: wipe a pending password from the clipboard first."""
+        if self._clipboard_timer is not None:
+            self.root.after_cancel(self._clipboard_timer)
+            self._clear_clipboard()
+        self.root.destroy()
 
     def _selected_entry(self) -> Entry | None:
         """Return the Entry object behind the currently-selected tree row, or None."""

@@ -190,3 +190,43 @@ def test_envelope_missing_field_raises_corrupted_vault(tmp_path: Path):
     path.write_text(json.dumps({"version": 1}))  # missing salt, ciphertext, etc.
     with pytest.raises(CorruptedVault):
         Vault.open(path, MASTER)
+
+
+def test_failed_save_keeps_original_and_removes_tmp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # Simulate a crash at the worst moment: data written, rename fails.
+    path = tmp_path / "v.json"
+    v = Vault.create(path, MASTER)
+    v.add(Entry(label="kept", password="old"))
+    v.save()
+    before = path.read_bytes()
+
+    def boom(*_args, **_kwargs):
+        raise OSError("simulated disk failure")
+    monkeypatch.setattr(storage.os, "replace", boom)
+
+    v.add(Entry(label="lost", password="new"))
+    with pytest.raises(OSError):
+        v.save()
+    monkeypatch.undo()
+
+    assert path.read_bytes() == before                 # original untouched
+    assert list(tmp_path.glob("*.tmp")) == []          # no leftover temp file
+    assert [e.label for e in Vault.open(path, MASTER).list_all()] == ["kept"]
+
+
+def test_save_fsyncs_before_replacing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # Order matters: the data must be on disk BEFORE the rename publishes it.
+    calls: list[str] = []
+    real_fsync, real_replace = storage.os.fsync, storage.os.replace
+    monkeypatch.setattr(storage.os, "fsync",
+                        lambda fd: (calls.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(storage.os, "replace",
+                        lambda a, b: (calls.append("replace"), real_replace(a, b))[1])
+
+    Vault.create(tmp_path / "v.json", MASTER)
+
+    assert calls[:2] == ["fsync", "replace"]

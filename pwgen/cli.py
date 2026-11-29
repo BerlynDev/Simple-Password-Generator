@@ -13,7 +13,7 @@ import getpass
 import sys
 from pathlib import Path
 
-from pwgen.generator import generate, Charset
+from pwgen.generator import generate, Charset, MIN_LENGTH
 from pwgen.storage import (
     Vault,
     Entry,
@@ -40,16 +40,19 @@ CHARSET_NAMES = {
 # helpers
 # ---------------------------------------------------------------------------
 
-def _read_master(prompt: str = "Master password: ", *, confirm: bool = False) -> str:
+def _read_secret(prompt: str = "Master password: ", *, confirm: bool = False) -> str:
     """
-    Read a master password from the terminal without echoing.
+    Read a secret (master password or entry password) without echoing.
+
+    Secrets are NEVER taken as command-line arguments: those end up in
+    shell history and are visible to other processes (`ps`, Task Manager).
 
     `confirm=True` prompts twice and refuses to continue on mismatch —
     used during `init` so a typo doesn't lock the user out forever.
     """
     pw = getpass.getpass(prompt)
     if not pw:
-        raise SystemExit("error: empty master password")
+        raise SystemExit("error: empty password")
     if confirm:
         again = getpass.getpass("Confirm: ")
         if pw != again:
@@ -57,11 +60,25 @@ def _read_master(prompt: str = "Master password: ", *, confirm: bool = False) ->
     return pw
 
 
+def _length(value: str) -> int:
+    """
+    argparse `type=` for --length. Rejects bad values at parse time, so the
+    user gets a clean usage error instead of a traceback from generate().
+    """
+    try:
+        n = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}")
+    if n < MIN_LENGTH:
+        raise argparse.ArgumentTypeError(f"must be at least {MIN_LENGTH}, got {n}")
+    return n
+
+
 def _open_vault(args: argparse.Namespace) -> Vault:
     """Open the vault at args.vault, prompting for the master password."""
     if not args.vault.exists():
         raise SystemExit(f"error: no vault at {args.vault} (run `init` first)")
-    master = _read_master()
+    master = _read_secret()
     try:
         return Vault.open(args.vault, master)
     except WrongMasterPassword:
@@ -83,7 +100,7 @@ def cmd_init(args: argparse.Namespace) -> None:
     print(f"Creating a new vault at {args.vault}", file=sys.stderr)
     print("Pick a master password — if lost, the vault cannot be recovered.",
           file=sys.stderr)
-    master = _read_master(confirm=True)
+    master = _read_secret(confirm=True)
     Vault.create(args.vault, master)
     print("Vault created.", file=sys.stderr)
 
@@ -92,7 +109,7 @@ def cmd_add(args: argparse.Namespace) -> None:
     """Add an entry. Generates a password unless --password is given."""
     v = _open_vault(args)
     if args.password:
-        password = args.password
+        password = _read_secret(f"Password for '{args.label}': ", confirm=True)
     else:
         password = generate(args.length, CHARSET_NAMES[args.charset])
     entry = Entry(
@@ -168,19 +185,24 @@ def cmd_import_csv(args: argparse.Namespace) -> None:
     Import passwords from the legacy SavedPws.csv format
     (one password per line, no metadata).
     """
+    # Read the file BEFORE asking for the master password, so a typo in the
+    # path fails immediately instead of after a slow unlock.
+    try:
+        lines = args.csv.read_text(encoding="utf-8").splitlines()
+    except OSError as e:
+        raise SystemExit(f"error: cannot read {args.csv}: {e.strerror}")
+    except UnicodeDecodeError:
+        raise SystemExit(f"error: {args.csv} is not a UTF-8 text file")
+
+    passwords = [line.strip() for line in lines if line.strip()]
     v = _open_vault(args)
-    n = 0
-    with open(args.csv, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            v.add(Entry(
-                label=f"imported-{n+1}",
-                password=line,
-                notes=f"imported from {args.csv}",
-            ))
-            n += 1
+    for n, password in enumerate(passwords, start=1):
+        v.add(Entry(
+            label=f"imported-{n}",
+            password=password,
+            notes=f"imported from {args.csv}",
+        ))
+    n = len(passwords)
     v.save()
     print(f"Imported {n} password(s).", file=sys.stderr)
 
@@ -210,9 +232,13 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("add", help="Add a new entry (generates a password)")
     s.add_argument("label", help="A name for this entry, e.g. 'github'")
     s.add_argument("--username", help="Username for this account")
-    s.add_argument("--length", type=int, default=20)
+    s.add_argument("--length", type=_length, default=20)
     s.add_argument("--charset", choices=list(CHARSET_NAMES), default="full")
-    s.add_argument("--password", help="Use this password instead of generating one")
+    s.add_argument(
+        "--password",
+        action="store_true",
+        help="Type your own password (hidden prompt) instead of generating one",
+    )
     s.add_argument("--notes")
     s.set_defaults(func=cmd_add)
 
@@ -232,7 +258,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # gen
     s = sub.add_parser("gen", help="Generate a password without saving it")
-    s.add_argument("--length", type=int, default=20)
+    s.add_argument("--length", type=_length, default=20)
     s.add_argument("--charset", choices=list(CHARSET_NAMES), default="full")
     s.add_argument(
         "--show-strength",
@@ -257,4 +283,12 @@ def main(argv: list[str] | None = None) -> None:
     """Entry point. argv=None means use sys.argv[1:]."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    args.func(args)
+    try:
+        args.func(args)
+    except VaultError as e:
+        # Anything vault-related that a handler didn't already turn into a
+        # friendly message (e.g. "vault file already exists").
+        raise SystemExit(f"error: {e}")
+    except OSError as e:
+        # Disk full, permission denied, etc. while saving the vault.
+        raise SystemExit(f"error: {e}")

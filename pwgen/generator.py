@@ -35,6 +35,11 @@ _POOLS: dict[Charset, str] = {
 }
 
 
+# Shortest password we're willing to generate. Short passwords are guessable
+# regardless of charset. Exposed so the CLI/GUI can validate input up front.
+MIN_LENGTH = 8
+
+
 def generate(length: int, charset: Charset = Charset.FULL) -> str:
     """
     Generate ONE password of the given length using the given charset.
@@ -52,9 +57,8 @@ def generate(length: int, charset: Charset = Charset.FULL) -> str:
     """
     # Validate at the boundary. If someone passes length=0 or length=-5,
     # we want to fail loudly here, not silently return "".
-    # 8 is a soft minimum — short passwords are guessable regardless of charset.
-    if length < 8:
-        raise ValueError(f"length must be at least 8, got {length}")
+    if length < MIN_LENGTH:
+        raise ValueError(f"length must be at least {MIN_LENGTH}, got {length}")
 
     pool = _POOLS[charset]
 
