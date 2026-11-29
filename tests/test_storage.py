@@ -11,7 +11,9 @@ Covers:
 `tmp_path` is a pytest built-in fixture: a clean temp directory per test.
 """
 
+import base64
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -19,9 +21,13 @@ from cryptography.fernet import Fernet
 
 from pwgen import storage
 from pwgen.storage import (
+    ARGON2ID,
+    ARGON2ID_DEFAULTS,
+    PBKDF2_SHA256,
     CorruptedVault,
     DuplicateLabel,
     Entry,
+    KdfParams,
     NothingToChange,
     Vault,
     VaultError,
@@ -121,24 +127,36 @@ def test_remove_at_out_of_range_raises(tmp_path: Path, index: int):
     assert len(v.list_all()) == 3
 
 
-def test_save_keeps_the_iteration_count_the_vault_was_opened_with(
+LEGACY_PBKDF2 = KdfParams(PBKDF2_SHA256, iterations=1_000)
+
+
+def _create_legacy_vault(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Create a vault the way older versions did: PBKDF2 instead of Argon2id."""
+    current = storage.KDF_FOR_NEW_VAULTS
+    monkeypatch.setattr(storage, "KDF_FOR_NEW_VAULTS", LEGACY_PBKDF2)
+    v = Vault.create(path, MASTER)
+    v.add(Entry(label="kept", password="secret"))
+    v.save()
+    monkeypatch.setattr(storage, "KDF_FOR_NEW_VAULTS", current)   # app "upgraded"
+
+
+def test_save_keeps_the_kdf_settings_the_vault_was_opened_with(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ):
-    # Regression: save() used to always write the KDF_ITERATIONS constant,
-    # even though the cached key was derived with the count from the file.
-    # A vault created with a different count became unopenable after one save.
+    # Regression: save() used to always write the current KDF constant,
+    # even though the cached key was derived with the settings from the
+    # file. Such a vault became unopenable after one save.
     path = tmp_path / "v.json"
-    monkeypatch.setattr(storage, "KDF_ITERATIONS", 1_000)   # "older" vault
-    Vault.create(path, MASTER)
-    monkeypatch.undo()                                      # app "upgraded"
+    _create_legacy_vault(path, monkeypatch)
 
     v = Vault.open(path, MASTER)
     v.add(Entry(label="x", password="secret"))
     v.save()
 
-    assert json.loads(path.read_text())["iterations"] == 1_000
-    reopened = Vault.open(path, MASTER)
-    assert reopened.list_all()[0].password == "secret"
+    envelope = json.loads(path.read_text())
+    assert (envelope["kdf"], envelope["iterations"]) == (PBKDF2_SHA256, 1_000)
+    assert "memory_kib" not in envelope
+    assert Vault.open(path, MASTER).list_all()[1].password == "secret"
 
 
 # --- security properties ---
@@ -411,18 +429,135 @@ def test_change_master_password_reencrypts_with_new_password(tmp_path: Path):
     assert not v.check_master_password(MASTER)
 
 
-def test_change_master_password_upgrades_iteration_count(
+def test_change_master_password_upgrades_the_kdf(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     path = tmp_path / "v.json"
-    monkeypatch.setattr(storage, "KDF_ITERATIONS", 1_000)   # an "old" vault
-    Vault.create(path, MASTER)
-    monkeypatch.undo()
+    _create_legacy_vault(path, monkeypatch)
 
     Vault.open(path, MASTER).change_master_password(NEW_MASTER)
 
-    assert json.loads(path.read_text())["iterations"] == storage.KDF_ITERATIONS
-    assert Vault.open(path, NEW_MASTER).list_all() == []
+    reopened = Vault.open(path, NEW_MASTER)
+    assert reopened.kdf == storage.KDF_FOR_NEW_VAULTS
+    assert json.loads(path.read_text())["kdf"] == ARGON2ID
+    assert reopened.list_all()[0].password == "secret"
+
+
+# --- Argon2id / KDF upgrade --------------------------------------------------
+
+@pytest.mark.real_kdf
+def test_new_vaults_use_argon2id_with_rfc_9106_settings(tmp_path: Path):
+    # The real, slow settings: RFC 9106's second recommended option.
+    assert ARGON2ID_DEFAULTS == KdfParams(ARGON2ID, iterations=3, memory_kib=65536, lanes=4)
+    assert storage.KDF_FOR_NEW_VAULTS == ARGON2ID_DEFAULTS
+
+    path = tmp_path / "v.json"
+    Vault.create(path, MASTER)
+    envelope = json.loads(path.read_text())
+    assert envelope["kdf"] == "argon2id"
+    assert (envelope["iterations"], envelope["memory_kib"], envelope["lanes"]) == (3, 65536, 4)
+    assert not Vault.open(path, MASTER).needs_kdf_upgrade
+
+
+@pytest.mark.real_kdf
+def test_real_pbkdf2_vault_from_older_versions_still_opens(tmp_path: Path):
+    # Exactly what older versions wrote: PBKDF2-SHA256, 600 000 iterations.
+    path = tmp_path / "v.json"
+    salt = os.urandom(16)
+    key = KdfParams(PBKDF2_SHA256, 600_000).derive(MASTER, salt)
+    plaintext = json.dumps({"entries": [{"label": "old", "password": "p"}]}).encode()
+    path.write_text(json.dumps({
+        "version": 1, "kdf": "pbkdf2-sha256", "iterations": 600000,
+        "salt": base64.b64encode(salt).decode(),
+        "ciphertext": Fernet(key).encrypt(plaintext).decode(),
+    }))
+
+    v = Vault.open(path, MASTER)
+    assert v.list_all()[0].label == "old"
+    assert v.needs_kdf_upgrade
+
+
+def test_upgrade_kdf_moves_legacy_vault_to_argon2id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    path = tmp_path / "v.json"
+    _create_legacy_vault(path, monkeypatch)
+    old_salt = json.loads(path.read_text())["salt"]
+
+    v = Vault.open(path, MASTER)
+    assert v.needs_kdf_upgrade
+    v.upgrade_kdf(MASTER)
+
+    assert not v.needs_kdf_upgrade
+    envelope = json.loads(path.read_text())
+    assert envelope["kdf"] == ARGON2ID
+    assert envelope["salt"] != old_salt                  # fresh salt
+    reopened = Vault.open(path, MASTER)                   # same password
+    assert reopened.list_all()[0].password == "secret"
+    assert not reopened.needs_kdf_upgrade
+
+
+def test_upgrade_kdf_refuses_wrong_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    path = tmp_path / "v.json"
+    _create_legacy_vault(path, monkeypatch)
+    v = Vault.open(path, MASTER)
+    with pytest.raises(ValueError):
+        v.upgrade_kdf("typo")
+    assert Vault.open(path, MASTER).kdf == LEGACY_PBKDF2
+
+
+def test_failed_upgrade_keeps_legacy_vault_working(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    path = tmp_path / "v.json"
+    _create_legacy_vault(path, monkeypatch)
+    v = Vault.open(path, MASTER)
+
+    real_replace = os.replace       # storage.os IS os: save it before patching
+    def boom(*_args, **_kwargs):
+        raise OSError("simulated disk failure")
+    monkeypatch.setattr(storage.os, "replace", boom)
+    with pytest.raises(OSError):
+        v.upgrade_kdf(MASTER)
+    monkeypatch.setattr(storage.os, "replace", real_replace)
+
+    assert v.kdf == LEGACY_PBKDF2                         # rolled back in memory
+    v.save()                                              # still consistent
+    assert Vault.open(path, MASTER).kdf == LEGACY_PBKDF2
+
+
+@pytest.mark.parametrize("field, value", [
+    ("kdf", "scrypt"),                    # unknown KDF
+    ("memory_kib", 64 * 1024 * 1024),     # 64 GiB: would exhaust RAM
+    ("memory_kib", 4),                    # below Argon2's minimum
+    ("lanes", 0),
+    ("iterations", 0),
+    ("iterations", "three"),
+])
+def test_tampered_kdf_settings_are_rejected_before_deriving(
+    tmp_path: Path, field: str, value: object
+):
+    # The vault file is untrusted input: absurd settings must fail fast
+    # as CorruptedVault, not crash or hang the app.
+    path = tmp_path / "v.json"
+    Vault.create(path, MASTER)
+    envelope = json.loads(path.read_text())
+    envelope[field] = value
+    path.write_text(json.dumps(envelope))
+    with pytest.raises(CorruptedVault):
+        Vault.open(path, MASTER)
+
+
+def test_pbkdf2_iteration_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    path = tmp_path / "v.json"
+    _create_legacy_vault(path, monkeypatch)
+    envelope = json.loads(path.read_text())
+    envelope["iterations"] = 10**9
+    path.write_text(json.dumps(envelope))
+    with pytest.raises(CorruptedVault):
+        Vault.open(path, MASTER)
 
 
 def test_change_master_password_rejects_empty(tmp_path: Path):

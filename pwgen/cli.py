@@ -82,7 +82,7 @@ def _warn_if_weak_master(password: str) -> None:
     Print a warning (not an error) if a master password looks weak.
 
     The master password is the ONE secret protecting everything else, and
-    PBKDF2 only slows guessing down; it can't save a short password. We
+    Argon2id only slows guessing down; it can't save a short password. We
     warn instead of refusing because estimate_entropy() is only a rough
     guess (it can't spot dictionary words), so a hard block would be
     wrong in both directions.
@@ -203,11 +203,32 @@ def _open_vault(args: argparse.Namespace) -> Vault:
         raise SystemExit(f"error: no vault at {args.vault} (run `init` first)")
     master = _read_secret()
     try:
-        return Vault.open(args.vault, master)
+        v = Vault.open(args.vault, master)
     except WrongMasterPassword:
         raise SystemExit("error: wrong master password") from None
     except CorruptedVault as e:
         raise SystemExit(f"error: vault corrupted ({e})") from None
+    _upgrade_kdf_if_needed(v, master)
+    return v
+
+
+def _upgrade_kdf_if_needed(v: Vault, master: str) -> None:
+    """
+    Re-encrypt an older vault (e.g. PBKDF2) with the current KDF (Argon2id).
+
+    Unlocking is the only moment we hold the master password, so that's
+    when we upgrade. A failure here (e.g. disk full) isn't fatal: the
+    vault stays as it was and the command carries on.
+    """
+    if not v.needs_kdf_upgrade:
+        return
+    old = v.kdf.name
+    try:
+        v.upgrade_kdf(master)
+    except OSError as e:
+        print(f"warning: could not upgrade the vault's encryption: {e}", file=sys.stderr)
+        return
+    print(f"Upgraded vault key derivation: {old} -> {v.kdf.name}.", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------

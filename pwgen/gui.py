@@ -11,12 +11,14 @@ Auto-lock: after AUTO_LOCK_MINUTES without keyboard/mouse activity
 (or Vault > Lock now, Ctrl+L) the window hides, the decrypted vault is
 dropped from memory and the master password is asked for again.
 
-Known limitation: PBKDF2 (~0.5s) runs on the main thread, so the
-window briefly freezes when unlocking or saving. A real app would
-run that in a background thread and show a spinner.
+Key derivation (Argon2id, ~70 ms) runs on the main thread with a wait
+cursor. A worker thread wouldn't help: cryptography holds the GIL while
+deriving, so the window would freeze just the same (see busy_cursor).
 """
 
 import tkinter as tk
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
@@ -69,10 +71,43 @@ IDLE_CHECK_MS = 5_000
 
 
 # ---------------------------------------------------------------------------
+# busy cursor
+# ---------------------------------------------------------------------------
+
+@contextmanager
+def busy_cursor(root: tk.Misc) -> Iterator[None]:
+    """
+    Show the "wait" cursor while the slow key derivation runs.
+
+    Why not a background thread: cryptography's KDFs keep Python's GIL
+    while they run, so a worker thread would freeze the window just the
+    same (measured: the main thread got no turns during the work). With
+    Argon2id at ~70 ms the pause is barely noticeable; the cursor just
+    tells the user the click registered.
+    """
+    widgets = [root, *root.winfo_children()]
+    for w in widgets:
+        try:
+            w["cursor"] = "watch"
+        except tk.TclError:          # e.g. menus don't take a cursor
+            pass
+    root.update_idletasks()          # paint the cursor BEFORE blocking
+    try:
+        yield
+    finally:
+        for w in widgets:
+            try:
+                if w.winfo_exists():
+                    w["cursor"] = ""
+            except tk.TclError:
+                pass
+
+
+# ---------------------------------------------------------------------------
 # unlock flow — runs before the main window appears
 # ---------------------------------------------------------------------------
 
-def _unlock_or_create(vault_path: Path) -> Vault:
+def _unlock_or_create(root: tk.Tk, vault_path: Path) -> Vault:
     """
     Prompt the user to unlock an existing vault, or create a new one if
     none exists. Returns the unlocked Vault, or exits if the user cancels.
@@ -99,15 +134,18 @@ def _unlock_or_create(vault_path: Path) -> Vault:
             messagebox.showerror("Mismatch", "Passwords don't match.")
             raise SystemExit
         vault_path.parent.mkdir(parents=True, exist_ok=True)
-        return Vault.create(vault_path, pw1)
+        with busy_cursor(root):
+            return Vault.create(vault_path, pw1)
 
-    vault = _ask_and_open(vault_path, "Unlock vault", f"Master password for {vault_path.name}:")
+    vault = _ask_and_open(
+        root, vault_path, "Unlock vault", f"Master password for {vault_path.name}:",
+    )
     if vault is None:
         raise SystemExit
     return vault
 
 
-def _ask_and_open(vault_path: Path, title: str, prompt: str) -> Vault | None:
+def _ask_and_open(root: tk.Tk, vault_path: Path, title: str, prompt: str) -> Vault | None:
     """
     Ask for the master password (up to 3 tries) and open the vault.
 
@@ -120,12 +158,27 @@ def _ask_and_open(vault_path: Path, title: str, prompt: str) -> Vault | None:
         if pw is None:                  # user clicked Cancel
             return None
         try:
-            return Vault.open(vault_path, pw)
+            with busy_cursor(root):
+                vault = Vault.open(vault_path, pw)
         except WrongMasterPassword:
             messagebox.showerror("Wrong password", "Try again.")
+            continue
         except CorruptedVault as e:
             messagebox.showerror("Corrupted vault", str(e))
             return None
+        # Older vault (e.g. PBKDF2)? Re-encrypt with Argon2id now, while we
+        # have the password. Not fatal if it fails: the vault opens as is.
+        if vault.needs_kdf_upgrade:
+            try:
+                with busy_cursor(root):
+                    vault.upgrade_kdf(pw)
+            except OSError as e:
+                messagebox.showwarning(
+                    "Upgrade failed",
+                    f"Could not upgrade the vault's encryption:\n{e}\n\n"
+                    "The vault is unchanged and opens normally.",
+                )
+        return vault
 
     messagebox.showerror("Locked out", "Too many wrong attempts.")
     return None
@@ -464,7 +517,9 @@ class App:
             return
         # Someone at an unlocked, unattended computer mustn't be able to
         # lock the owner out — so prove you know the current password.
-        if not self.vault.check_master_password(current):
+        with busy_cursor(self.root):
+            current_ok = self.vault.check_master_password(current)
+        if not current_ok:
             messagebox.showerror("Wrong password", "The current master password is wrong.")
             return
 
@@ -497,7 +552,8 @@ class App:
             return
 
         try:
-            self.vault.change_master_password(new)
+            with busy_cursor(self.root):
+                self.vault.change_master_password(new)
         except OSError as e:
             messagebox.showerror(
                 "Could not save",
@@ -628,7 +684,9 @@ class App:
         self._refresh_entries()                 # empty the list
         self.root.withdraw()
 
-        vault = _ask_and_open(self.vault_path, "Vault locked", f"{reason}\nMaster password:")
+        vault = _ask_and_open(
+            self.root, self.vault_path, "Vault locked", f"{reason}\nMaster password:",
+        )
         if vault is None:
             self._closed = True
             self.root.destroy()                 # cancelled / failed: quit
@@ -831,7 +889,7 @@ def run(vault_path: Path) -> None:
     root = tk.Tk()
     root.withdraw()  # hide the empty window during the unlock dialogs
 
-    vault = _unlock_or_create(vault_path)
+    vault = _unlock_or_create(root, vault_path)
 
     root.deiconify()
     App(root, vault, vault_path)

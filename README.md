@@ -21,8 +21,14 @@ no server — your vault is one file on your machine.
   type. Ideal for the master password.
 - **Entropy meter**: every generated password reports its strength in bits
   and a coarse label (weak / fair / strong / very_strong).
-- **Encrypted vault** using Fernet (AES-128-CBC + HMAC-SHA256) with
-  PBKDF2-HMAC-SHA256 key derivation at 600 000 iterations.
+- **Encrypted vault** using Fernet (AES-128-CBC + HMAC-SHA256), with the
+  key derived from the master password by **Argon2id** (64 MiB, 3 passes,
+  4 lanes — RFC 9106's recommended settings). Argon2id is memory-hard:
+  every guess needs 64 MiB of RAM, which takes away most of the
+  advantage GPUs have at cracking passwords. Unlocking takes ~70 ms.
+- **Automatic upgrade** of older vaults: vaults created with
+  PBKDF2-HMAC-SHA256 still open, and are re-encrypted with Argon2id
+  (same master password) the first time they're unlocked.
 - **Change the master password** (`change-master`, or Vault menu in the
   GUI): asks for the current one first, re-encrypts with a fresh salt,
   and warns if the new one looks weak.
@@ -60,7 +66,7 @@ This does **not** protect against:
 - Malware or a keylogger running on your machine while the app is open.
   The master password is in memory, and is read from the keyboard like
   any other input.
-- A weak master password. PBKDF2 makes brute-force costly but not
+- A weak master password. Argon2id makes brute-force costly but not
   impossible. Pick a long passphrase.
 - Memory inspection while the vault is unlocked.
 - A modified copy of this app itself. You have to trust the binary you run.
@@ -214,20 +220,28 @@ they open normally, and you can rename the extras in the GUI.
 ```json
 {
   "version": 1,
-  "kdf": "pbkdf2-sha256",
-  "iterations": 600000,
+  "kdf": "argon2id",
+  "iterations": 3,
+  "memory_kib": 65536,
+  "lanes": 4,
   "salt": "<base64>",
   "ciphertext": "<base64 Fernet token>"
 }
 ```
+
+Vaults from older versions have `"kdf": "pbkdf2-sha256"` and only
+`"iterations": 600000`; they're upgraded on their next unlock. The KDF
+settings are read from the file but validated against sane bounds first,
+so a tampered file can't make the app allocate absurd amounts of memory.
 
 The `ciphertext` decrypts to JSON of the form `{"entries": [...]}` where
 each entry has `label`, `username`, `password`, `notes`, `created_at` and
 `updated_at` (empty until the entry is first edited; vaults written before
 this field existed load fine).
 
-The `version` and `kdf` fields are deliberate: they let a future release
-add Argon2id support without breaking older vaults.
+The `version` and `kdf` fields are deliberate: they're what let this
+release move to Argon2id without breaking older vaults, and they'll let
+future releases change settings the same way.
 
 ## Architecture
 
@@ -236,7 +250,7 @@ pwgen/
 ├── generator.py    Pure password and passphrase generation. Uses `secrets`.
 ├── wordlist.py     The EFF Large Wordlist (7776 words), for passphrases.
 ├── strength.py     Entropy estimation in bits.
-├── storage.py      Encrypted vault (Fernet + PBKDF2).
+├── storage.py      Encrypted vault (Fernet + Argon2id; reads legacy PBKDF2).
 ├── cli.py          argparse subcommands.
 ├── session.py      GUI logic without Tk: search filter, idle timer.
 └── gui.py          Tkinter window. Wraps the same backend.

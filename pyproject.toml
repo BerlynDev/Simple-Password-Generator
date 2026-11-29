@@ -27,3 +27,6 @@ check_untyped_defs = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "real_kdf: create vaults with the real (slow) KDF settings instead of the fast test ones",
+]

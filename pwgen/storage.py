@@ -1,14 +1,20 @@
 """
 Encrypted vault.
 
-File format on disk (JSON):
+File format on disk (JSON), for vaults created now:
     {
       "version": 1,
-      "kdf": "pbkdf2-sha256",
-      "iterations": 600000,
+      "kdf": "argon2id",
+      "iterations": 3,
+      "memory_kib": 65536,
+      "lanes": 4,
       "salt": "<base64>",
       "ciphertext": "<base64 Fernet token>"
     }
+
+Older vaults use "kdf": "pbkdf2-sha256" with only "iterations" (600000).
+They still open, and are upgraded to Argon2id the next time they're
+unlocked (see Vault.needs_kdf_upgrade / upgrade_kdf).
 
 The `ciphertext` decrypts to a JSON blob:
     {"entries": [{"label": "...", "username": "...", ...}, ...]}
@@ -25,18 +31,21 @@ import secrets
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 # --- constants ------------------------------------------------------------
 
 VAULT_VERSION = 1                  # bump if the on-disk format changes
-KDF_NAME = "pbkdf2-sha256"
-KDF_ITERATIONS = 600_000           # OWASP 2023 recommendation for PBKDF2-SHA256
 KDF_KEY_LENGTH = 32                # 256 bits — what Fernet expects (after b64)
 SALT_LENGTH = 16                   # 128 bits of salt — collisions are impossible
+
+ARGON2ID = "argon2id"
+PBKDF2_SHA256 = "pbkdf2-sha256"
 
 
 # --- exceptions -----------------------------------------------------------
@@ -116,24 +125,105 @@ class Entry:
 
 
 # --- key derivation -------------------------------------------------------
+#
+# A KDF (key derivation function) turns the master password into the
+# encryption key. It's deliberately expensive, so that someone who steals
+# the vault file can only try a few guesses per second per core.
+#
+# PBKDF2 is expensive in CPU time only — and GPUs have thousands of cores,
+# so they test guesses massively in parallel. Argon2id (winner of the
+# Password Hashing Competition, RFC 9106) is also expensive in MEMORY:
+# every guess needs 64 MiB, which GPUs can't provide to thousands of
+# guesses at once. That's why new vaults use Argon2id.
 
-def _derive_key(master_password: str, salt: bytes, iterations: int) -> bytes:
+@dataclass(frozen=True)
+class KdfParams:
     """
-    Turn a (low-entropy) password into a (high-entropy) Fernet key.
-
-    Fernet wants a 32-byte key, URL-safe-base64-encoded. PBKDF2 gives
-    us 32 raw bytes; we base64-encode them for Fernet's API.
-
-    This function is intentionally slow (~0.5s on modern hardware).
+    Which KDF a vault uses, with its cost settings. Stored in the envelope,
+    so each vault remembers exactly how its key was derived.
     """
-    kdf = PBKDF2HMAC(
-        algorithm=hashes.SHA256(),
-        length=KDF_KEY_LENGTH,
-        salt=salt,
-        iterations=iterations,
-    )
-    raw_key = kdf.derive(master_password.encode("utf-8"))
-    return base64.urlsafe_b64encode(raw_key)
+    name: str                  # ARGON2ID or PBKDF2_SHA256
+    iterations: int            # Argon2id passes over memory, or PBKDF2 rounds
+    memory_kib: int = 0        # Argon2id only: memory per guess, in KiB
+    lanes: int = 0             # Argon2id only: parallel lanes
+
+    def derive(self, password: str, salt: bytes) -> bytes:
+        """
+        Turn a (low-entropy) password into a (high-entropy) Fernet key.
+
+        Fernet wants a 32-byte key, URL-safe-base64-encoded; the KDF gives
+        us 32 raw bytes, which we base64-encode for Fernet's API.
+        """
+        secret = password.encode("utf-8")
+        if self.name == ARGON2ID:
+            raw = Argon2id(
+                salt=salt,
+                length=KDF_KEY_LENGTH,
+                iterations=self.iterations,
+                lanes=self.lanes,
+                memory_cost=self.memory_kib,
+            ).derive(secret)
+        else:
+            raw = PBKDF2HMAC(
+                algorithm=hashes.SHA256(),
+                length=KDF_KEY_LENGTH,
+                salt=salt,
+                iterations=self.iterations,
+            ).derive(secret)
+        return base64.urlsafe_b64encode(raw)
+
+    def to_envelope(self) -> dict[str, object]:
+        if self.name == ARGON2ID:
+            return {
+                "kdf": self.name,
+                "iterations": self.iterations,
+                "memory_kib": self.memory_kib,
+                "lanes": self.lanes,
+            }
+        return {"kdf": self.name, "iterations": self.iterations}
+
+    @classmethod
+    def from_envelope(cls, envelope: dict[str, Any]) -> "KdfParams":
+        """
+        Read and VALIDATE the KDF settings of a vault file.
+
+        The bounds matter: the file is untrusted input. Without an upper
+        limit, a tampered file asking for 1 TiB of memory would crash the
+        app before the password is even checked.
+
+        Raises:
+            CorruptedVault: unknown KDF or settings out of range.
+            KeyError / TypeError / ValueError: missing or non-numeric fields
+                (Vault.open turns these into CorruptedVault too).
+        """
+        name = envelope["kdf"]
+        iterations = int(envelope["iterations"])
+        if name == PBKDF2_SHA256:
+            if not 1 <= iterations <= 10_000_000:
+                raise CorruptedVault(f"PBKDF2 iterations out of range: {iterations}")
+            return cls(PBKDF2_SHA256, iterations)
+        if name == ARGON2ID:
+            memory_kib = int(envelope["memory_kib"])
+            lanes = int(envelope["lanes"])
+            if not 1 <= iterations <= 100:
+                raise CorruptedVault(f"Argon2id iterations out of range: {iterations}")
+            if not 1 <= lanes <= 64:
+                raise CorruptedVault(f"Argon2id lanes out of range: {lanes}")
+            # Argon2 needs at least 8 KiB per lane; 4 GiB is our sanity cap.
+            if not 8 * lanes <= memory_kib <= 4 * 1024 * 1024:
+                raise CorruptedVault(f"Argon2id memory out of range: {memory_kib} KiB")
+            return cls(ARGON2ID, iterations, memory_kib, lanes)
+        raise CorruptedVault(f"unsupported KDF: {name}")
+
+
+# RFC 9106's second recommended option: 64 MiB, 3 passes, 4 lanes. The
+# same defaults Bitwarden uses. About 70 ms on a modern PC — enough to
+# make guessing expensive, short enough that unlocking feels instant.
+ARGON2ID_DEFAULTS = KdfParams(ARGON2ID, iterations=3, memory_kib=64 * 1024, lanes=4)
+
+# What vaults created or re-keyed NOW use. A variable (not hard-coded at
+# each call site) so tests can swap in cheap settings to run fast.
+KDF_FOR_NEW_VAULTS = ARGON2ID_DEFAULTS
 
 
 # --- vault ---------------------------------------------------------------
@@ -153,18 +243,18 @@ class Vault:
         path: Path,
         key: bytes,
         salt: bytes,
-        iterations: int,
+        kdf: KdfParams,
         entries: list[Entry],
     ):
         # Don't call this directly. Use `create` or `open`.
         self._path = path
         self._key = key                  # cached so save() doesn't re-derive (slow)
         self._salt = salt
-        # The iteration count the cached key was derived with. save() must
-        # write THIS value, not the current KDF_ITERATIONS constant —
-        # otherwise a vault created with a different count would be
-        # re-labelled on save and become impossible to open.
-        self._iterations = iterations
+        # The KDF settings the cached key was derived with. save() must
+        # write THESE, not KDF_FOR_NEW_VAULTS — otherwise a vault created
+        # with other settings would be re-labelled on save and become
+        # impossible to open.
+        self._kdf = kdf
         self._entries = entries
 
     # --- factory methods ---
@@ -176,9 +266,9 @@ class Vault:
             raise VaultError(f"vault file already exists at {path}")
 
         salt = secrets.token_bytes(SALT_LENGTH)
-        key = _derive_key(master_password, salt, KDF_ITERATIONS)
+        kdf = KDF_FOR_NEW_VAULTS
         vault = cls(
-            path=path, key=key, salt=salt, iterations=KDF_ITERATIONS, entries=[],
+            path=path, key=kdf.derive(master_password, salt), salt=salt, kdf=kdf, entries=[],
         )
         vault.save()
         return vault
@@ -196,15 +286,13 @@ class Vault:
         try:
             if envelope["version"] != VAULT_VERSION:
                 raise CorruptedVault(f"unsupported vault version: {envelope['version']}")
-            if envelope["kdf"] != KDF_NAME:
-                raise CorruptedVault(f"unsupported KDF: {envelope['kdf']}")
+            kdf = KdfParams.from_envelope(envelope)
             salt = base64.b64decode(envelope["salt"])
-            iterations = int(envelope["iterations"])
             ciphertext = envelope["ciphertext"].encode("ascii")
         except (KeyError, TypeError, ValueError) as e:
             raise CorruptedVault(f"malformed vault envelope: {e}") from e
 
-        key = _derive_key(master_password, salt, iterations)
+        key = kdf.derive(master_password, salt)
 
         try:
             plaintext = Fernet(key).decrypt(ciphertext)
@@ -220,9 +308,7 @@ class Vault:
         except (json.JSONDecodeError, KeyError, TypeError) as e:
             raise CorruptedVault(f"decrypted blob is malformed: {e}") from e
 
-        return cls(
-            path=path, key=key, salt=salt, iterations=iterations, entries=entries,
-        )
+        return cls(path=path, key=key, salt=salt, kdf=kdf, entries=entries)
 
     # --- mutation ---
 
@@ -357,24 +443,49 @@ class Vault:
 
     # --- master password ---
 
+    @property
+    def kdf(self) -> KdfParams:
+        """The KDF settings this vault's key was derived with."""
+        return self._kdf
+
+    @property
+    def needs_kdf_upgrade(self) -> bool:
+        """True if the vault uses older/weaker settings than new vaults do."""
+        return self._kdf != KDF_FOR_NEW_VAULTS
+
     def check_master_password(self, candidate: str) -> bool:
         """
         True if `candidate` is the master password this vault is unlocked with.
 
-        Re-derives the key (slow, ~0.5 s) and compares. compare_digest()
+        Re-derives the key (deliberately slow) and compares. compare_digest()
         takes the same time whether the first or the last byte differs, so
         the comparison itself leaks nothing through timing.
         """
-        key = _derive_key(candidate, self._salt, self._iterations)
+        key = self._kdf.derive(candidate, self._salt)
         return hmac.compare_digest(key, self._key)
+
+    def upgrade_kdf(self, master_password: str) -> None:
+        """
+        Re-encrypt with the current KDF settings (e.g. PBKDF2 -> Argon2id),
+        keeping the same master password. Call right after open(), which is
+        the only moment we have the password.
+
+        Raises:
+            ValueError: if `master_password` isn't this vault's password
+                (guards against re-keying under a typo).
+            OSError: if saving fails (the old state is kept).
+        """
+        if not self.check_master_password(master_password):
+            raise ValueError("wrong master password")
+        self._rekey(master_password)
 
     def change_master_password(self, new_master_password: str) -> None:
         """
         Re-encrypt the vault under a new master password, and save it.
 
         Uses a FRESH salt (never reuse a salt with a new password) and the
-        current KDF_ITERATIONS, so changing the password also upgrades
-        vaults created with a lower iteration count.
+        current KDF_FOR_NEW_VAULTS, so changing the password also upgrades
+        vaults created with older settings.
 
         All or nothing: if saving fails, the vault keeps its old key in
         memory and the old file stays on disk, so the old password keeps
@@ -390,16 +501,24 @@ class Vault:
         """
         if not new_master_password:
             raise ValueError("master password cannot be empty")
+        self._rekey(new_master_password)
 
-        old_state = (self._key, self._salt, self._iterations)
+    def _rekey(self, password: str) -> None:
+        """
+        Derive a new key from `password` with a fresh salt and the current
+        KDF settings, then save. All or nothing: on failure the old key,
+        salt and settings are restored in memory (and the old file is
+        untouched, see save()).
+        """
+        old_state = (self._key, self._salt, self._kdf)
 
         self._salt = secrets.token_bytes(SALT_LENGTH)
-        self._iterations = KDF_ITERATIONS
-        self._key = _derive_key(new_master_password, self._salt, self._iterations)
+        self._kdf = KDF_FOR_NEW_VAULTS
+        self._key = self._kdf.derive(password, self._salt)
         try:
             self.save()
         except BaseException:
-            self._key, self._salt, self._iterations = old_state
+            self._key, self._salt, self._kdf = old_state
             raise
 
     # --- persistence ---
@@ -421,8 +540,7 @@ class Vault:
 
         envelope = {
             "version": VAULT_VERSION,
-            "kdf": KDF_NAME,
-            "iterations": self._iterations,
+            **self._kdf.to_envelope(),
             "salt": base64.b64encode(self._salt).decode("ascii"),
             "ciphertext": ciphertext.decode("ascii"),
         }

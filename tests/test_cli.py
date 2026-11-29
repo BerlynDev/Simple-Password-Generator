@@ -10,10 +10,12 @@ We use two pytest features here for the first time:
   so we can assert on it.
 """
 
+import json
 from pathlib import Path
 
 import pytest
 
+from pwgen import storage
 from pwgen.cli import main
 from pwgen.storage import Entry, Vault
 from pwgen.wordlist import WORDS
@@ -662,3 +664,53 @@ def test_weak_master_warning_suggests_passphrase(
     monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
     main(["--vault", str(tmp_path / "v.json"), "init"])
     assert "pg.py gen --passphrase" in capsys.readouterr().err
+
+
+# --- automatic KDF upgrade -------------------------------------------------------
+
+def _legacy_vault(path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A PBKDF2 vault with one entry, as older versions created them."""
+    current = storage.KDF_FOR_NEW_VAULTS
+    monkeypatch.setattr(
+        storage, "KDF_FOR_NEW_VAULTS", storage.KdfParams(storage.PBKDF2_SHA256, 1_000),
+    )
+    v = Vault.create(path, "m")
+    v.add(Entry(label="github", password="secret"))
+    v.save()
+    monkeypatch.setattr(storage, "KDF_FOR_NEW_VAULTS", current)
+
+
+def test_unlocking_legacy_vault_upgrades_it_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    _legacy_vault(vault, monkeypatch)
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "list"])
+    out, err = capsys.readouterr()
+    assert "Upgraded vault key derivation: pbkdf2-sha256 -> argon2id." in err
+    assert "github" in out                                   # command still ran
+    assert json.loads(vault.read_text())["kdf"] == "argon2id"
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "list"])
+    assert "Upgraded" not in capsys.readouterr().err         # only the first time
+
+
+def test_failed_upgrade_warns_and_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    _legacy_vault(vault, monkeypatch)
+
+    def fail(_self: Vault, _pw: str) -> None:
+        raise OSError("disk full")
+    monkeypatch.setattr(Vault, "upgrade_kdf", fail)
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "get", "github"])
+    out, err = capsys.readouterr()
+
+    assert "could not upgrade" in err
+    assert "password: secret" in out
+    assert json.loads(vault.read_text())["kdf"] == "pbkdf2-sha256"
