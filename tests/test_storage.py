@@ -20,6 +20,7 @@ from cryptography.fernet import Fernet
 from pwgen import storage
 from pwgen.storage import (
     CorruptedVault,
+    DuplicateLabel,
     Entry,
     NothingToChange,
     Vault,
@@ -28,6 +29,16 @@ from pwgen.storage import (
 )
 
 MASTER = "correct horse battery staple"  # what we use across tests
+
+
+def _add_legacy_duplicates(v: Vault, *entries: Entry) -> None:
+    """
+    Put entries straight into the vault, skipping add()'s uniqueness check.
+
+    Simulates a vault saved before labels had to be unique, which may
+    still contain duplicates. The code must keep handling those safely.
+    """
+    v._entries.extend(entries)
 
 
 # --- happy path ---
@@ -67,8 +78,18 @@ def test_find_is_case_insensitive_substring(tmp_path: Path):
 
 def test_remove_returns_count_and_drops_entries(tmp_path: Path):
     v = Vault.create(tmp_path / "v.json", MASTER)
-    v.add(Entry(label="dup", password="a"))
-    v.add(Entry(label="dup", password="b"))
+    v.add(Entry(label="GitHub", password="a"))
+    v.add(Entry(label="other", password="c"))
+    assert v.remove("github") == 1            # case-insensitive
+    assert [e.label for e in v.list_all()] == ["other"]
+    assert v.remove("github") == 0
+
+
+def test_remove_drops_all_legacy_duplicates(tmp_path: Path):
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    _add_legacy_duplicates(
+        v, Entry(label="dup", password="a"), Entry(label="DUP", password="b"),
+    )
     v.add(Entry(label="other", password="c"))
     assert v.remove("dup") == 2
     assert len(v.list_all()) == 1
@@ -78,8 +99,9 @@ def test_remove_at_drops_only_the_selected_entry(tmp_path: Path):
     # Regression: the GUI used remove(label), which deleted EVERY entry
     # sharing that label even though the user selected a single row.
     v = Vault.create(tmp_path / "v.json", MASTER)
-    v.add(Entry(label="dup", password="a"))
-    v.add(Entry(label="dup", password="b"))
+    _add_legacy_duplicates(
+        v, Entry(label="dup", password="a"), Entry(label="dup", password="b"),
+    )
     v.add(Entry(label="other", password="c"))
 
     removed = v.remove_at(1)
@@ -258,10 +280,55 @@ def test_update_at_changes_only_given_fields(tmp_path: Path):
 
 def test_update_at_edits_only_the_given_index(tmp_path: Path):
     v = Vault.create(tmp_path / "v.json", MASTER)
-    v.add(Entry(label="dup", password="a"))
-    v.add(Entry(label="dup", password="b"))
+    _add_legacy_duplicates(
+        v, Entry(label="dup", password="a"), Entry(label="dup", password="b"),
+    )
     v.update_at(1, password="B")
     assert [e.password for e in v.list_all()] == ["a", "B"]
+
+
+# --- unique labels --------------------------------------------------------
+
+@pytest.mark.parametrize("second", ["github", "GitHub", "  github  ", "GITHUB"])
+def test_add_rejects_duplicate_label(tmp_path: Path, second: str):
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    v.add(Entry(label="github", password="a"))
+    with pytest.raises(DuplicateLabel):
+        v.add(Entry(label=second, password="b"))
+    assert len(v.list_all()) == 1
+
+
+def test_add_strips_label_and_rejects_empty(tmp_path: Path):
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    v.add(Entry(label="  gmail  ", password="a"))
+    assert v.list_all()[0].label == "gmail"
+    with pytest.raises(ValueError):
+        v.add(Entry(label="   ", password="b"))
+
+
+def test_has_label_and_indexes_of_are_case_insensitive(tmp_path: Path):
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    v.add(Entry(label="GitHub", password="a"))
+    v.add(Entry(label="gmail", password="b"))
+    assert v.has_label("github")
+    assert not v.has_label("git")             # whole label, not substring
+    assert v.indexes_of(" GMAIL ") == [1]
+    assert v.indexes_of("nope") == []
+
+
+def test_update_at_rejects_renaming_onto_another_label(tmp_path: Path):
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    v.add(Entry(label="github", password="a"))
+    v.add(Entry(label="gmail", password="b"))
+    with pytest.raises(DuplicateLabel):
+        v.update_at(1, label="GitHub")
+    assert v.list_all()[1].label == "gmail"
+
+
+def test_update_at_allows_changing_case_of_own_label(tmp_path: Path):
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    v.add(Entry(label="github", password="a"))
+    assert v.update_at(0, label="GitHub").label == "GitHub"
 
 
 def test_update_at_strips_label(tmp_path: Path):
