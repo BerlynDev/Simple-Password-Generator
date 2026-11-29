@@ -47,3 +47,13 @@ jobs:
             requirements-dev.txt
       - run: python -m pip install -r requirements.txt -r requirements-dev.txt
       - run: python -m pytest -v
+      # Install the package the way a user would, then run the commands
+      # pip created. Catches packaging mistakes the tests can't see
+      # (e.g. a module missing from the wheel).
+      - name: Install with pip and smoke-test `pg`
+        run: |
+          python -m pip install .
+          cd ..
+          pg --version
+          pg gen --passphrase --show-strength
+          python -m pwgen gen --length 24

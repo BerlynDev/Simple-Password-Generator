@@ -1,5 +1,32 @@
-# Tool configuration only (ruff, mypy, pytest). The app itself is still run
-# with `python pg.py`; this file doesn't make it an installable package yet.
+# Packaging metadata (so `pip install .` works) plus tool configuration.
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "simple-password-generator"
+version = "1.0.0"
+description = "A small, single-user encrypted password manager (CLI + Tkinter GUI)."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Bernardo López" }]
+requires-python = ">=3.13"
+# Keep in sync with requirements.txt.
+dependencies = ["cryptography>=44.0.0"]
+
+[project.scripts]
+pg = "pwgen.cli:main"
+
+# gui-scripts: on Windows the launcher opens no console window behind the GUI.
+[project.gui-scripts]
+pg-gui = "pwgen.cli:gui_main"
+
+[tool.setuptools]
+# Only the package is installed. pg.py and gui_launcher.py are for running
+# from a clone and building the .exe; once installed, `pg` replaces them.
+packages = ["pwgen"]
 
 [tool.ruff]
 target-version = "py313"

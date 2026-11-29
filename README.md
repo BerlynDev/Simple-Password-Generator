@@ -78,11 +78,24 @@ mechanics; it is not a competitor.
 
 ## Install
 
-Requires Python 3.13 or newer.
+Requires Python 3.13 or newer. From the project folder:
 
 ```
-python -m pip install -r requirements.txt
+python -m pip install .
 ```
+
+That installs two commands you can run from **any** folder:
+
+- `pg` — the CLI (`pg init`, `pg add github`, `pg --version`, …).
+- `pg-gui` — opens the GUI directly, without a console window.
+
+`python -m pwgen …` works too, if the `Scripts` folder pip installs into
+isn't on your `PATH` (pip warns you when it isn't). To uninstall:
+`python -m pip uninstall simple-password-generator` (your vault is not
+touched).
+
+Prefer not to install? `python -m pip install -r requirements.txt` and
+run `python pg.py …` from the project folder instead, as below.
 
 For development (running the test suite):
 
@@ -111,6 +124,8 @@ cd path\to\Simple-Password-Generator
 
 (Wherever you cloned this repo.) `pg.py` only works when run from the
 folder it lives in, because it imports the `pwgen/` package next to it.
+If you installed with `pip install .`, skip this step and write `pg`
+wherever the examples say `python pg.py`.
 
 ### Step 3 — run it
 
@@ -253,9 +268,11 @@ pwgen/
 ├── storage.py      Encrypted vault (Fernet + Argon2id; reads legacy PBKDF2).
 ├── cli.py          argparse subcommands.
 ├── session.py      GUI logic without Tk: search filter, idle timer.
-└── gui.py          Tkinter window. Wraps the same backend.
+├── gui.py          Tkinter window. Wraps the same backend.
+└── __main__.py     Makes `python -m pwgen` run the CLI.
 tests/              pytest suite covering all of the above.
-pg.py               Tiny CLI entry point.
+pyproject.toml      Packaging (`pip install .`, the `pg` commands) and tool config.
+pg.py               Tiny CLI entry point, for running from a clone.
 gui_launcher.py     GUI-only entry point, used to build the .exe.
 ```
 
