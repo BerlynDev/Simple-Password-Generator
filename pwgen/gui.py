@@ -682,9 +682,9 @@ class App:
         messagebox.showinfo("Exported", f"Wrote {len(self.vault.list_all())} entries to:\n{path}")
 
     def _on_import(self) -> None:
-        """Import the passwords CSV exported by Brave, Chrome, Edge or Firefox."""
+        """Import the passwords CSV exported by a browser or a password manager."""
         path = filedialog.askopenfilename(
-            title="Import passwords exported from a browser",
+            title="Import passwords exported from a browser or password manager",
             filetypes=[("CSV", "*.csv"), ("All files", "*.*")],
         )
         if not path:

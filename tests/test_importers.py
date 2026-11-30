@@ -57,6 +57,61 @@ def test_parses_firefox_export():
     )
 
 
+# Header rows as each app writes them, followed by one login.
+OTHER_FORMATS = {
+    "safari": (
+        "Title,URL,Username,Password,Notes,OTPAuth\n"
+        "GitHub (work),https://github.com/,me,gh-secret,my note,\n"
+    ),
+    "keepassxc": (
+        '"Group","Title","Username","Password","URL","Notes","TOTP","Icon",'
+        '"Last Modified","Created"\n'
+        '"Root","GitHub (work)","me","gh-secret","https://github.com/","my note",'
+        '"","0","",""\n'
+    ),
+    "lastpass": (
+        "url,username,password,totp,extra,name,grouping,fav\n"
+        "https://github.com/,me,gh-secret,,my note,GitHub (work),Work,0\n"
+    ),
+    "bitwarden": (
+        "folder,favorite,type,name,notes,fields,reprompt,login_uri,"
+        "login_username,login_password,login_totp\n"
+        ",,login,GitHub (work),my note,,0,https://github.com/,me,gh-secret,\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("app", OTHER_FORMATS)
+def test_parses_other_apps_exports(app: str):
+    [login] = parse_browser_csv(OTHER_FORMATS[app])
+    assert login == BrowserLogin(
+        "GitHub (work)", "https://github.com/", "me", "gh-secret", "my note",
+    )
+
+
+def test_bitwarden_skips_items_that_arent_logins():
+    text = OTHER_FORMATS["bitwarden"] + (
+        ",,note,Recovery codes,1234 5678,,0,,,,\n"
+        ",,card,Visa,,,0,,,,\n"
+    )
+    assert [x.name for x in parse_browser_csv(text)] == ["GitHub (work)"]
+
+
+@pytest.mark.parametrize(("cell", "expected"), [
+    ("https://a.com/,https://b.com/", "https://a.com/"),
+    ("https://a.com/, androidapp://com.a", "https://a.com/"),
+    ("https://a.com/x,y", "https://a.com/x,y"),     # a comma inside one URL stays
+])
+def test_bitwarden_keeps_the_first_of_several_urls(cell: str, expected: str):
+    text = f'login_uri,login_username,login_password\n"{cell}",me,pw\n'
+    assert parse_browser_csv(text)[0].url == expected
+
+
+def test_title_is_used_when_name_is_empty():
+    text = "name,title,url,username,password\n,From title,https://a.com,me,pw\n"
+    assert parse_browser_csv(text)[0].name == "From title"
+
+
 def test_byte_order_mark_is_ignored():
     assert len(parse_browser_csv("﻿" + CHROMIUM)) == 2
 
