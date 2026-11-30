@@ -241,6 +241,7 @@ class App:
 
         self._build_ui()
         self._refresh_entries()
+        self._suggest_password()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(IDLE_CHECK_MS, self._check_idle)
 
@@ -299,7 +300,7 @@ class App:
         for text, value in (("Characters", "characters"), ("Passphrase (words)", "passphrase")):
             ttk.Radiobutton(
                 modes, text=text, value=value, variable=self.mode_var,
-                command=self._show_mode_options,
+                command=self._on_mode_change,
             ).pack(side="left", padx=(4, 12))
         ttk.Button(gen, text="Generate", command=self._on_generate).grid(
             row=0, column=4, padx=(12, 0),
@@ -410,6 +411,11 @@ class App:
 
     # --- actions (callbacks fired by buttons) ---
 
+    def _on_mode_change(self) -> None:
+        """The type radio buttons: show its options and suggest one of that type."""
+        self._show_mode_options()
+        self._suggest_password()
+
     def _show_mode_options(self) -> None:
         """Show the options for the selected type (characters / passphrase)."""
         if self.mode_var.get() == "passphrase":
@@ -418,6 +424,25 @@ class App:
         else:
             self.phrase_opts.grid_remove()
             self.char_opts.grid()
+
+    def _suggest_password(self) -> None:
+        """
+        Fill the password box with a fresh suggestion, without error dialogs.
+
+        Called when the window opens, after each Save, after unlocking and
+        when the type changes, so the box always holds a new password: two
+        entries saved one after the other never share one by accident.
+        If the settings are invalid (e.g. text in a spinbox) the box is
+        emptied instead; the Generate button then explains what's wrong.
+        """
+        try:
+            pw, bits = self.generate_password()
+        except (ValueError, tk.TclError):
+            self.password_var.set("")
+            self.strength_var.set("(generate a password)")
+            return
+        self.password_var.set(pw)
+        self.strength_var.set(f"{bits:.1f} bits — {classify(bits).value}")
 
     def generate_password(self) -> tuple[str, float]:
         """
@@ -443,6 +468,7 @@ class App:
         return generate(length, charset), entropy_for_generated(length, charset)
 
     def _on_generate(self) -> None:
+        """The Generate button: like _suggest_password, but explains bad settings."""
         try:
             pw, bits = self.generate_password()
         except (ValueError, tk.TclError) as e:
@@ -484,7 +510,9 @@ class App:
         self.label_var.set("")
         self.username_var.set("")
         self.notes_var.set("")
+        self._suggest_password()        # never reuse it for the next entry
         self._refresh_entries()
+        self.status_var.set(f"Saved {label}. A new password is ready for the next one.")
 
     def _on_show(self) -> None:
         entry = self._selected_entry()
@@ -807,6 +835,7 @@ class App:
             return
         self._vault = vault
         self._refresh_entries()
+        self._suggest_password()
         self.status_var.set("Unlocked.")
         self.idle.touch()
         self.root.deiconify()
