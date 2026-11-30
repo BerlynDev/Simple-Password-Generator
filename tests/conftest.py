@@ -8,7 +8,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from pwgen import storage
+from pwgen import clipboard, storage
 
 # Argon2id with the smallest sensible cost. Real vaults use 64 MiB and
 # 3 passes (storage.ARGON2ID_DEFAULTS); tests create hundreds of vaults
@@ -34,3 +34,19 @@ def fast_kdf(request: pytest.FixtureRequest) -> Iterator[None]:
         yield
     finally:
         storage.KDF_FOR_NEW_VAULTS = original
+
+
+@pytest.fixture
+def keep_clipboard() -> Iterator[None]:
+    """
+    Put the user's clipboard text back after a test that copies.
+
+    Only on Windows (pwgen.clipboard); elsewhere the tests that copy run
+    on CI machines where nothing is lost.
+    """
+    before = clipboard.read_text()
+    yield
+    if before is None:
+        clipboard.clear()
+    else:
+        clipboard.copy_private(before)

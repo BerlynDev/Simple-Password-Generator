@@ -41,7 +41,11 @@ no server — your vault is one file on your machine.
   added one after the other never share a password by accident.
 - **Clipboard auto-clear**: passwords copied from the GUI are wiped from
   the clipboard after 30 seconds (or when the window closes), unless
-  you've copied something else since.
+  you've copied something else since. On Windows they're also marked so
+  they stay out of the clipboard history (`Win+V`) and aren't synced to
+  other devices, the same opt-out KeePass uses.
+- **Copy buttons**: the *Show password* and *Edit* windows have a Copy
+  button next to the username and the password.
 - **Auto-lock**: after 5 minutes without keyboard or mouse activity (or
   Vault → Lock now, `Ctrl+L`) the GUI hides, closes any open dialogs,
   clears the clipboard, drops the decrypted vault from memory and asks
@@ -54,6 +58,10 @@ no server — your vault is one file on your machine.
   column heading to sort by it, click again to reverse; ▲/▼ shows the
   current order. `pg list --sort created --reverse` does the same in the
   CLI. Only the view changes: the vault file keeps its order.
+- **Site column**: the site from an entry's `URL: ...` notes line, without
+  subdomains (`accounts.google.com/signin/...` shows as `google.com`), so
+  sorting by it groups all accounts of one site. Imported logins have that
+  line; add it by hand to others. Entries without one sort last.
 - **No secrets on the command line**: master and entry passwords are
   always read from a hidden prompt, never from arguments, so they don't
   end up in shell history.
@@ -224,7 +232,7 @@ runs it with no arguments — it can't pass the `gui` subcommand to
 | `init`            | Create a new vault. Prompts for the master password twice |
 | `change-master`   | Change the master password. Asks for the current one, then the new one twice. The old password stops working; there is no backup copy |
 | `add <label>`     | Generate a password and store it under `<label>`. Add `--password` to type your own instead (hidden prompt) |
-| `list`            | Show all entries (passwords are NOT printed), A to Z by label. `--sort username\|length\|created` and `--reverse` change the order |
+| `list`            | Show all entries (passwords are NOT printed), A to Z by label; the last column is the site. `--sort site\|username\|length\|created` and `--reverse` change the order |
 | `get <text>`      | Show the password for every entry whose label contains `<text>` |
 | `edit <label>`    | Change an entry. Only the flags you pass change: `--new-label`, `--username`, `--notes`, and either `--password` (hidden prompt) or `--generate` |
 | `remove <label>`  | Delete the entry with that label                          |
@@ -365,7 +373,9 @@ pwgen/
 ├── importers.py    Reads browser password exports (Brave, Chrome, Edge, Firefox).
 ├── keepass.py      Writes KeePass (.kdbx 4) files, e.g. for KeePassDX on Android.
 ├── cli.py          argparse subcommands.
-├── session.py      GUI logic without Tk: search filter, idle timer.
+├── session.py      GUI logic without Tk: search filter, sorting, site
+│                   names, idle timer.
+├── clipboard.py    Windows clipboard copy kept out of Win+V history.
 ├── gui.py          Tkinter window. Wraps the same backend.
 └── __main__.py     Makes `python -m pwgen` run the CLI.
 tests/              pytest suite covering all of the above.

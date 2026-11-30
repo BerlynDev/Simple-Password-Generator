@@ -9,11 +9,12 @@ CI runner has one and runs them.
 import tkinter as tk
 from collections.abc import Iterator
 from pathlib import Path
+from tkinter import ttk
 
 import pytest
 
 from pwgen import gui
-from pwgen.storage import Vault
+from pwgen.storage import Entry, Vault
 
 
 @pytest.fixture(scope="module")
@@ -160,7 +161,7 @@ def test_list_is_sorted_by_label_and_headings_toggle(app: gui.App):
     for label in ("netflix", "Amazon", "banco"):
         _save(app, label)
     assert _shown(app) == ["Amazon", "banco", "netflix"]       # A to Z, ignoring case
-    assert _headings(app) == ["Label ▲", "Username", "Length", "Created"]
+    assert _headings(app) == ["Label ▲", "Site", "Username", "Length", "Created"]
 
     app._on_sort("label")                                     # same column: reverse
     assert _shown(app) == ["netflix", "banco", "Amazon"]
@@ -168,7 +169,7 @@ def test_list_is_sorted_by_label_and_headings_toggle(app: gui.App):
 
     app._on_sort("created")                                   # new column: ascending
     assert _shown(app) == ["netflix", "Amazon", "banco"]      # in the order saved
-    assert _headings(app) == ["Label", "Username", "Length", "Created ▲"]
+    assert _headings(app) == ["Label", "Site", "Username", "Length", "Created ▲"]
 
 
 def test_sort_is_kept_while_searching_and_after_saving(app: gui.App):
@@ -190,6 +191,173 @@ def test_sorted_rows_still_open_the_right_entry(app: gui.App):
     app.tree.selection_set(top)
     selected = app._selected_entry()
     assert selected is not None and selected.label == "alpha"
+
+
+def test_site_column_shows_the_site_and_sorts_by_it(app: gui.App):
+    for label, notes in [("Work mail", "URL: https://mail.google.com/u/0"),
+                         ("wifi", "router"),
+                         ("Amazon", "URL: https://www.amazon.com/ap/signin")]:
+        app.vault.add(Entry(label=label, password="p", notes=notes))
+    app._refresh_entries()
+    sites = {app.tree.set(r, "label"): app.tree.set(r, "site")
+             for r in app.tree.get_children()}
+    assert sites == {"Work mail": "google.com", "wifi": "", "Amazon": "amazon.com"}
+
+    app._on_sort("site")
+    assert _shown(app) == ["Amazon", "Work mail", "wifi"]     # no site: last
+
+
+def test_created_column_is_short_and_local():
+    assert gui._short_date("not a date") == "not a date"
+    shown = gui._short_date("2026-01-02T03:04:05.123456+00:00")
+    assert len(shown) == len("2026-01-02 03:04")
+    assert shown.startswith("2026-01-0")      # local time: may be the 1st or 2nd
+
+
+# --- copy buttons ---------------------------------------------------------------
+
+class FakeClipboard:
+    """
+    An in-memory clipboard standing in for both the Windows one
+    (pwgen.clipboard) and Tk's, so these tests never touch the real
+    clipboard: they can't wipe what the user copied, and what the user
+    copies meanwhile can't break them. pwgen.clipboard itself is tested
+    on the real one in test_clipboard.py.
+    """
+
+    def __init__(self) -> None:
+        self.text: str | None = None
+        self.private = False        # copied with the Win+V opt-out
+        self.windows = True         # False: pwgen.clipboard isn't available
+
+    # pwgen.clipboard
+    def available(self) -> bool:
+        return self.windows
+
+    def copy_private(self, text: str) -> bool:
+        if not self.windows:
+            return False
+        self.text, self.private = text, True
+        return True
+
+    def clear(self) -> bool:
+        if not self.windows:
+            return False
+        self.text, self.private = None, False
+        return True
+
+    def read_text(self) -> str | None:
+        return self.text if self.windows else None
+
+    # Tk (tk.Misc methods, so `self` is the widget)
+    def tk_clear(self, _widget: tk.Misc, **_kw: object) -> None:
+        self.text, self.private = None, False
+
+    def tk_append(self, _widget: tk.Misc, text: str, **_kw: object) -> None:
+        self.text = (self.text or "") + text
+
+    def tk_get(self, _widget: tk.Misc, **_kw: object) -> str:
+        if self.text is None:
+            raise tk.TclError("CLIPBOARD selection doesn't exist")
+        return self.text
+
+
+@pytest.fixture(autouse=True)
+def fake_clipboard(monkeypatch: pytest.MonkeyPatch) -> FakeClipboard:
+    fake = FakeClipboard()
+    for name in ("available", "copy_private", "clear", "read_text"):
+        monkeypatch.setattr(gui.clipboard, name, getattr(fake, name))
+    monkeypatch.setattr(tk.Misc, "clipboard_clear",
+                        lambda w, **kw: fake.tk_clear(w, **kw))
+    monkeypatch.setattr(tk.Misc, "clipboard_append",
+                        lambda w, text, **kw: fake.tk_append(w, text, **kw))
+    monkeypatch.setattr(tk.Misc, "clipboard_get",
+                        lambda w, **kw: fake.tk_get(w, **kw))
+    return fake
+
+
+def _buttons(win: tk.Misc, text: str) -> list[ttk.Button]:
+    """Every button with this text in a window, top to bottom."""
+    found = []
+    for child in win.winfo_children():
+        if isinstance(child, ttk.Button) and child.cget("text") == text:
+            found.append(child)
+        found += _buttons(child, text)
+    return found
+
+
+def test_show_password_window_copies_username_and_password(
+    app: gui.App, fake_clipboard: FakeClipboard,
+):
+    app.vault.add(Entry(label="github", username="me@mail.com", password="gh-pw"))
+    dialog = gui.RevealDialog(app, app.vault.list_all()[0])
+    copy_user, copy_password = _buttons(dialog.win, "Copy")
+
+    copy_user.invoke()
+    assert fake_clipboard.text == "me@mail.com"
+    assert not fake_clipboard.private                   # a username isn't secret
+    assert app.status_var.get() == "Username copied."
+
+    copy_password.invoke()
+    assert fake_clipboard.text == "gh-pw"
+    assert fake_clipboard.private                       # kept out of Win+V
+    assert "clears in" in app.status_var.get()
+    assert app._clipboard_timer is not None             # will be wiped
+
+
+def test_edit_window_copies_what_is_in_the_boxes(
+    app: gui.App, fake_clipboard: FakeClipboard,
+):
+    app.vault.add(Entry(label="github", username="me", password="old"))
+    dialog = gui.EditDialog(app, 0, app.vault.list_all()[0])
+    dialog.username_var.set("new-me")
+    dialog.password_var.set("new-pw")
+    copy_user, copy_password = _buttons(dialog.win, "Copy")
+
+    copy_user.invoke()
+    assert fake_clipboard.text == "new-me"
+    copy_password.invoke()
+    assert fake_clipboard.text == "new-pw"
+    dialog.win.destroy()
+
+
+def test_password_is_wiped_after_the_delay(app: gui.App, fake_clipboard: FakeClipboard):
+    app.copy_password("secret")
+    app._clear_clipboard()                   # the 30 s timer firing
+    assert fake_clipboard.text is None
+    assert app.status_var.get() == "Clipboard cleared."
+
+
+def test_username_copied_after_a_password_is_not_wiped(
+    app: gui.App, fake_clipboard: FakeClipboard,
+):
+    app.copy_password("secret")
+    app.copy_username("me")
+    app._clear_clipboard()
+    assert fake_clipboard.text == "me"
+
+
+def test_something_copied_elsewhere_is_not_wiped(
+    app: gui.App, fake_clipboard: FakeClipboard,
+):
+    app.copy_password("secret")
+    fake_clipboard.text = "copied in another app"
+    app._clear_clipboard()
+    assert fake_clipboard.text == "copied in another app"
+
+
+def test_without_the_windows_api_tk_is_used(app: gui.App, fake_clipboard: FakeClipboard):
+    fake_clipboard.windows = False           # e.g. Linux or macOS
+    app.copy_password("secret")
+    assert (fake_clipboard.text, fake_clipboard.private) == ("secret", False)
+    app._clear_clipboard()
+    assert fake_clipboard.text is None
+
+
+def test_copying_an_empty_username_says_so(app: gui.App, fake_clipboard: FakeClipboard):
+    app.copy_username("")
+    assert app.status_var.get() == "No username to copy."
+    assert fake_clipboard.text is None
 
 
 def test_unlocking_brings_a_fresh_suggestion(

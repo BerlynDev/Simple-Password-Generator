@@ -30,7 +30,7 @@ from pwgen.importers import (
     plan_import,
 )
 from pwgen.keepass import export_kdbx
-from pwgen.session import DEFAULT_SORT, SORT_KEYS, sort_entries
+from pwgen.session import DEFAULT_SORT, SORT_KEYS, site_of, sort_entries
 from pwgen.storage import (
     CorruptedVault,
     Entry,
@@ -327,7 +327,7 @@ def cmd_list(args: argparse.Namespace) -> None:
     rows = sort_entries(enumerate(entries), args.sort, args.reverse)
     # Plain TSV makes this easy to pipe into other tools.
     for _, e in rows:
-        print(f"{e.label}\t{e.username}\tlen={e.length}\t{e.created_at}")
+        print(f"{e.label}\t{e.username}\tlen={e.length}\t{e.created_at}\t{site_of(e)}")
 
 
 def cmd_get(args: argparse.Namespace) -> None:
@@ -624,7 +624,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument(
         "--sort", choices=SORT_KEYS, default=DEFAULT_SORT,
         help=f"Order of the list (default: {DEFAULT_SORT}, A to Z ignoring case; "
-             "created: oldest first)",
+             "created: oldest first; site: the site in the entry's 'URL: ...' "
+             "notes line, entries without one last)",
     )
     s.add_argument("--reverse", action="store_true", help="Reverse the order")
     s.set_defaults(func=cmd_list)
