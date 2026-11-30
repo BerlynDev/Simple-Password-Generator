@@ -36,6 +36,9 @@ no server — your vault is one file on your machine.
   file is replaced, so a crash or power cut mid-save can't corrupt it.
 - **CLI** (`python pg.py …`) for scripting and quick lookups.
 - **GUI** (`python pg.py gui`) using Tkinter (zero extra dependencies).
+  The password box always holds a fresh suggestion: one is ready when the
+  window opens, and a new one replaces it after every Save, so two entries
+  added one after the other never share a password by accident.
 - **Clipboard auto-clear**: passwords copied from the GUI are wiped from
   the clipboard after 30 seconds (or when the window closes), unless
   you've copied something else since.
@@ -368,8 +371,9 @@ Tests cover the generator, the strength meter, the encrypted vault
 (round-trip, wrong password, tampering detection), the browser import,
 the KeePass export (each file is read back with pykeepass, installed by
 `requirements-dev.txt`), and the CLI (end-to-end with mocked password
-input). The GUI is intentionally
-not tested at the widget level — the layers underneath are.
+input). The GUI's password suggestions are tested on a real Tk window
+(skipped where there's no display, such as the Linux CI runner); the
+rest of the GUI is tested through the layers underneath it.
 
 ## License
 
