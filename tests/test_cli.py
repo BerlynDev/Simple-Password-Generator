@@ -792,7 +792,34 @@ def test_import_browser_twice_skips_duplicates(
     _, err = capsys.readouterr()
     assert "Imported 0 password(s)." in err
     assert "Skipped 2 already in the vault." in err
+    assert "different password" not in err
     assert len(Vault.open(vault, "m").list_all()) == 2
+
+
+def test_import_browser_lists_changed_passwords(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault, csv = tmp_path / "v.json", tmp_path / "export.csv"
+    _vault_with_master(vault, monkeypatch)
+    csv.write_text(BRAVE_CSV, encoding="utf-8")
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "import-browser", str(csv)])
+    capsys.readouterr()
+
+    # A later export: the personal GitHub password was changed since.
+    csv.write_text(BRAVE_CSV.replace("gh-secret", "gh-new"), encoding="utf-8")
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "import-browser", str(csv)])
+    _, err = capsys.readouterr()
+
+    assert "Imported 1 password(s)." in err
+    assert "Skipped 1 already in the vault." in err
+    assert "1 account(s) were already saved with a different password" in err
+    assert "github.com-3 and github.com (user: me)" in err
+    assert "Now delete" in err
+    passwords = {e.label: e.password for e in Vault.open(vault, "m").list_all()}
+    assert passwords == {"github.com": "gh-secret", "github.com-2": "gh-work",
+                         "github.com-3": "gh-new"}
 
 
 @pytest.mark.parametrize(("content", "message"), [

@@ -120,6 +120,33 @@ def test_invalid_settings_empty_the_box_quietly(app: gui.App, dialogs: list[str]
     assert dialogs == []
 
 
+def test_import_lists_accounts_with_a_changed_password(
+    app: gui.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    header = "name,url,username,password,note\n"
+    old, new = tmp_path / "old.csv", tmp_path / "new.csv"
+    old.write_text(header + "netflix.com,https://netflix.com/,me,n1,\n", encoding="utf-8")
+    new.write_text(header + "netflix.com,https://netflix.com/,me,n2,\n", encoding="utf-8")
+
+    asked: list[str] = []
+    warned: list[str] = []
+    monkeypatch.setattr(gui.messagebox, "askyesno",
+                        lambda _title, msg: asked.append(msg) or True)
+    monkeypatch.setattr(gui.messagebox, "showwarning",
+                        lambda _title, msg: warned.append(msg))
+    for path in (old, new):
+        monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda p=path, **_k: str(p))
+        app._on_import()
+
+    assert "different password" not in asked[0]
+    assert "1 have a different password" in asked[1]
+    assert "different password" not in warned[0]
+    assert "netflix.com-2 and netflix.com (user: me)" in warned[1]
+    assert {e.label: e.password for e in app.vault.list_all()} == {
+        "netflix.com": "n1", "netflix.com-2": "n2",
+    }
+
+
 def test_unlocking_brings_a_fresh_suggestion(
     app: gui.App, monkeypatch: pytest.MonkeyPatch
 ):

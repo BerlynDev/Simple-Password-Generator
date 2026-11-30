@@ -31,7 +31,12 @@ from pwgen.generator import (
     generate,
     generate_passphrase,
 )
-from pwgen.importers import BrowserCsvError, parse_browser_csv, plan_import
+from pwgen.importers import (
+    BrowserCsvError,
+    describe_conflicts,
+    parse_browser_csv,
+    plan_import,
+)
 from pwgen.keepass import export_kdbx
 from pwgen.session import AUTO_LOCK_MINUTES, IdleTimer, filter_entries
 from pwgen.storage import (
@@ -713,9 +718,14 @@ class App:
             f"\n\n{plan.duplicates} already in the vault will be skipped."
             if plan.duplicates else ""
         )
+        conflicting = (
+            f"\n\n{len(plan.conflicts)} have a different password than an entry "
+            "already saved for the same site and username. Both will be kept."
+            if plan.conflicts else ""
+        )
         if not messagebox.askyesno(
             "Import passwords?",
-            f"Import {len(plan.entries)} password(s) from:\n{path}{skipped}",
+            f"Import {len(plan.entries)} password(s) from:\n{path}{skipped}{conflicting}",
         ):
             return
         try:
@@ -724,9 +734,16 @@ class App:
             messagebox.showerror("Import failed", f"Couldn't save the vault:\n{e}")
             return
         self._refresh_entries()
+        check = ""
+        if plan.conflicts:
+            pairs = "\n".join(f"  • {line}" for line in describe_conflicts(plan.conflicts))
+            check = (
+                "\n\nThese accounts were already saved with a different password. "
+                f"Check which one works on the site, then remove the other:\n{pairs}"
+            )
         messagebox.showwarning(
             "Delete the exported file",
-            f"Imported {len(plan.entries)} password(s).\n\n"
+            f"Imported {len(plan.entries)} password(s).{check}\n\n"
             "Now delete this file (and empty the Recycle Bin). It contains "
             f"your passwords in plain text:\n{path}",
         )
