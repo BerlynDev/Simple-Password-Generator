@@ -55,7 +55,8 @@ no server — your vault is one file on your machine.
   end up in shell history.
 - **Import from your browser**: reads the passwords file exported by
   Brave, Chrome, Edge or Firefox (`import-browser`, or Import… in the
-  GUI), skipping logins you already have.
+  GUI), skipping logins you already have and pointing out accounts
+  saved with a different password.
 - **Export to KeePass (.kdbx)**, to use your passwords on Android with
   KeePassDX (or with KeePassXC, KeePass, Strongbox…). The file is
   encrypted with its own password and Argon2id.
@@ -270,6 +271,12 @@ How the import works:
 - The site's URL and any browser note go in the entry's notes.
 - Logins already in the vault (same site, username and password) are
   skipped, so importing the same file twice adds nothing.
+- A login whose site and username are already saved with a **different
+  password** (typically one you changed between two exports) is
+  imported too, as `netflix.com-2`: the app can't tell which password is
+  current. At the end it lists those pairs, e.g.
+  `netflix.com-2 and netflix.com (user: me)`. Check which one works on
+  the site and remove the other with `pg remove <label>` or the GUI.
 - The file is checked before the master password is asked for, and the
   import is all or nothing: if anything fails, the vault is unchanged.
 

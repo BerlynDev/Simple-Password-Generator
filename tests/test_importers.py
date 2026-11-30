@@ -8,6 +8,8 @@ import pytest
 from pwgen.importers import (
     BrowserCsvError,
     BrowserLogin,
+    PasswordConflict,
+    describe_conflicts,
     parse_browser_csv,
     plan_import,
     site_label,
@@ -163,6 +165,79 @@ def test_changed_password_is_imported_not_skipped():
     first = plan_import([_login(password="old")], []).entries
     plan = plan_import([_login(password="new")], first)
     assert [e.label for e in plan.entries] == ["site.com-2"]
+
+
+# --- same account, different password ---------------------------------------
+
+def test_changed_password_is_reported_as_conflict():
+    first = plan_import([_login(password="old")], []).entries
+    plan = plan_import([_login(password="new")], first)
+    assert plan.conflicts == [PasswordConflict("site.com-2", "site.com", "me")]
+
+
+def test_two_files_with_overlap_and_a_changed_password():
+    # The case that prompted this: two exports sharing some logins, one of
+    # them with a password changed in between.
+    def github(**kw):
+        return _login(name="github.com", url="https://github.com/", **kw)
+
+    def netflix(**kw):
+        return _login(name="netflix.com", url="https://netflix.com/", **kw)
+
+    file1 = [github(password="gh"), netflix(password="n1")]
+    file2 = [
+        github(password="gh"),                      # same: skipped
+        netflix(password="n2"),                     # changed
+        netflix(username="mum", password="n3"),     # another account
+    ]
+    first = plan_import(file1, []).entries
+    plan = plan_import(file2, first)
+    assert [e.label for e in plan.entries] == ["netflix.com-2", "netflix.com-3"]
+    assert plan.duplicates == 1
+    assert plan.conflicts == [PasswordConflict("netflix.com-2", "netflix.com", "me")]
+
+
+def test_conflict_found_by_url_after_rename():
+    first = plan_import([_login(password="old")], []).entries
+    renamed = [Entry(label="my site", username="me", password="old", notes=first[0].notes)]
+    plan = plan_import([_login(password="new")], renamed)
+    assert plan.conflicts == [PasswordConflict("site.com", "my site", "me")]
+
+
+def test_conflict_within_one_file():
+    plan = plan_import([_login(password="a"), _login(password="b")], [])
+    assert plan.conflicts == [PasswordConflict("site.com-2", "site.com", "me")]
+
+
+def test_other_accounts_on_the_same_site_are_not_conflicts():
+    plan = plan_import([_login(username="a"), _login(username="b")], [])
+    existing = [Entry(label="site.com", username="someone", password="x")]
+    assert plan.conflicts == []
+    assert plan_import([_login()], existing).conflicts == []
+
+
+def test_other_sites_are_not_conflicts():
+    first = plan_import([_login(password="pw")], []).entries
+    other = _login(name="other.com", url="https://other.com/", password="different")
+    assert plan_import([other], first).conflicts == []
+
+
+def test_describe_conflicts():
+    conflicts = [
+        PasswordConflict("netflix.com-2", "netflix.com", "me"),
+        PasswordConflict("wifi-2", "wifi", ""),
+    ]
+    assert describe_conflicts(conflicts) == [
+        "netflix.com-2 and netflix.com (user: me)",
+        "wifi-2 and wifi (no username)",
+    ]
+
+
+def test_describe_conflicts_is_capped():
+    conflicts = [PasswordConflict(f"s{i}-2", f"s{i}", "me") for i in range(13)]
+    lines = describe_conflicts(conflicts, limit=10)
+    assert len(lines) == 11
+    assert lines[-1] == "...and 3 more"
 
 
 def test_repeated_rows_in_one_file_are_imported_once():

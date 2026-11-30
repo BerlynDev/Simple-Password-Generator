@@ -23,7 +23,12 @@ from pwgen.generator import (
     generate,
     generate_passphrase,
 )
-from pwgen.importers import BrowserCsvError, parse_browser_csv, plan_import
+from pwgen.importers import (
+    BrowserCsvError,
+    describe_conflicts,
+    parse_browser_csv,
+    plan_import,
+)
 from pwgen.keepass import export_kdbx
 from pwgen.storage import (
     CorruptedVault,
@@ -487,6 +492,16 @@ def cmd_import_browser(args: argparse.Namespace) -> None:
     print(f"Imported {len(plan.entries)} password(s).", file=sys.stderr)
     if plan.duplicates:
         print(f"Skipped {plan.duplicates} already in the vault.", file=sys.stderr)
+    if plan.conflicts:
+        print(
+            f"\n{len(plan.conflicts)} account(s) were already saved with a different "
+            "password. Both were kept: check which one works on the site, then "
+            "remove the other with `pg remove <label>`:",
+            file=sys.stderr,
+        )
+        for line in describe_conflicts(plan.conflicts):
+            print(f"  {line}", file=sys.stderr)
+        print(file=sys.stderr)
     print(
         f"Now delete {args.csv} (and empty the Recycle Bin): "
         "it contains your passwords in plain text.",
