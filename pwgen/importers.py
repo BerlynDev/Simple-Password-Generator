@@ -1,10 +1,16 @@
 """
-Import logins exported by web browsers.
+Import logins exported by web browsers (and some password managers).
 
-Brave, Chrome and Edge (all Chromium) export a CSV with the columns
-`name,url,username,password,note`. Firefox exports `url,username,password,...`
-without a name. Both are read by column name, so column order and extra
-columns don't matter.
+Files are read by column name, so column order and extra columns don't
+matter. Each field accepts the names the common exports use:
+
+    Brave, Chrome, Edge, Opera, Vivaldi  name,url,username,password,note
+    Firefox                              url,username,password,...
+    Safari, Apple Passwords              Title,URL,Username,Password,Notes,...
+    KeePassXC                            Group,Title,Username,Password,URL,Notes,...
+    LastPass                             url,username,password,totp,extra,name,...
+    Bitwarden                            ...,name,notes,...,login_uri,login_username,
+                                         login_password,...
 
 This module only turns a CSV into vault entries; it never touches the disk
 or the vault, so the CLI and the GUI share it and it's easy to test.
@@ -12,13 +18,26 @@ or the vault, so the CLI and the GUI share it and it's easy to test.
 
 import csv
 import io
+import re
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from pwgen.storage import Entry, label_key
 
-# Columns every supported export has. `name` and `note` are optional.
-REQUIRED_COLUMNS = frozenset({"url", "username", "password"})
+# The column names each field may have (lowercase), in order of preference.
+COLUMNS = {
+    "name":     ("name", "title"),
+    "url":      ("url", "login_uri"),
+    "username": ("username", "login_username"),
+    "password": ("password", "login_password"),
+    "note":     ("note", "notes", "extra"),     # "extra": LastPass
+}
+# Fields a file must have a column for. `name` and `note` are optional.
+REQUIRED_FIELDS = ("url", "username", "password")
+
+# Bitwarden puts every URL of a login in one cell, separated by commas.
+# We keep the first: split at a comma that starts another "scheme://".
+_NEXT_URL = re.compile(r",\s*(?=[a-z][a-z0-9+.-]*://)", re.IGNORECASE)
 
 # How the site's URL is stored in the entry's notes (entries have no URL
 # field). Also used to recognise logins imported before.
@@ -62,10 +81,11 @@ class ImportPlan:
 
 def parse_browser_csv(text: str) -> list[BrowserLogin]:
     """
-    Read a browser export. Rows without a password are skipped.
+    Read a browser (or password manager) export. Rows without a password
+    are skipped, e.g. Bitwarden's secure notes and cards.
 
     Raises:
-        BrowserCsvError: if the columns aren't those of a browser export
+        BrowserCsvError: if the columns aren't those of a supported export
             (e.g. the old one-password-per-line SavedPws.csv), or the CSV
             is malformed.
     """
@@ -75,7 +95,7 @@ def parse_browser_csv(text: str) -> list[BrowserLogin]:
     reader = csv.DictReader(io.StringIO(text, newline=""))
     try:
         columns = {c.strip().lower() for c in reader.fieldnames or []}
-        if not REQUIRED_COLUMNS <= columns:
+        if not all(columns & set(COLUMNS[f]) for f in REQUIRED_FIELDS):
             raise BrowserCsvError(
                 "not a browser password export "
                 "(expected the columns url, username and password)"
@@ -85,15 +105,20 @@ def parse_browser_csv(text: str) -> list[BrowserLogin]:
             # Normalise column names; rows with extra cells put them under
             # the key None, which we drop.
             row = {k.strip().lower(): v or "" for k, v in raw.items() if k is not None}
-            if not row.get("password"):
+
+            def field(name: str, row: dict[str, str] = row) -> str:
+                """The first non-empty column for this field."""
+                return next((row[c] for c in COLUMNS[name] if row.get(c)), "")
+
+            password = field("password")
+            if not password:
                 continue
             logins.append(BrowserLogin(
-                name=row.get("name", "").strip(),
-                url=row.get("url", "").strip(),
-                username=row.get("username", ""),
-                password=row["password"],
-                # Chromium calls it "note"; accept "notes" too.
-                note=(row.get("note") or row.get("notes") or "").strip(),
+                name=field("name").strip(),
+                url=_NEXT_URL.split(field("url").strip(), maxsplit=1)[0],
+                username=field("username"),
+                password=password,
+                note=field("note").strip(),
             ))
     except csv.Error as e:
         raise BrowserCsvError(f"malformed CSV: {e}") from None

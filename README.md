@@ -54,7 +54,8 @@ no server — your vault is one file on your machine.
   always read from a hidden prompt, never from arguments, so they don't
   end up in shell history.
 - **Import from your browser**: reads the passwords file exported by
-  Brave, Chrome, Edge or Firefox (`import-browser`, or Import… in the
+  Brave, Chrome, Edge, Firefox, Safari and others, or by LastPass,
+  Bitwarden or KeePassXC (`import-browser`, or Import… in the
   GUI), skipping logins you already have and pointing out accounts
   saved with a different password.
 - **Export to KeePass (.kdbx)**, to use your passwords on Android with
@@ -224,7 +225,7 @@ runs it with no arguments — it can't pass the `gui` subcommand to
 | `edit <label>`    | Change an entry. Only the flags you pass change: `--new-label`, `--username`, `--notes`, and either `--password` (hidden prompt) or `--generate` |
 | `remove <label>`  | Delete the entry with that label                          |
 | `gen`             | Generate a password, do not save                          |
-| `import-browser <f>` | Import the passwords CSV exported by Brave, Chrome, Edge or Firefox (see [Moving from a browser](#moving-from-a-browsers-password-manager)) |
+| `import-browser <f>` | Import the passwords CSV exported by a browser or password manager (see [Moving from a browser](#moving-from-a-browsers-password-manager)) |
 | `export-keepass <f>` | Export every entry to a KeePass `.kdbx` file. Asks for a password for the file. `--force` overwrites an existing file (see [Using it on Android](#using-it-on-android)) |
 | `import-csv <f>`  | Import the legacy `SavedPws.csv` format (one pw per line) |
 | `gui`             | Launch the Tkinter window                                 |
@@ -244,8 +245,21 @@ they open normally, and you can rename the extras in the GUI.
 
 ## Moving from a browser's password manager
 
-Brave, Chrome, Edge and Firefox can all export their saved passwords to
-a CSV file, which this app imports.
+Browsers can export their saved passwords to a CSV file, which this app
+imports. These formats are supported:
+
+| From | Notes |
+| --- | --- |
+| Brave, Chrome, Edge, Opera, Vivaldi, Arc | Same (Chromium) format |
+| Firefox | |
+| Safari, Apple Passwords | The *Title* becomes the label |
+| KeePassXC | The *Title* becomes the label; groups are ignored |
+| LastPass | Notes come from the *extra* column |
+| Bitwarden | Only logins (notes and cards are skipped); the first URL of each login is kept |
+
+Any other CSV with columns named `url`, `username` and `password` (in any
+order and case) works too. A file without them is refused before the
+master password is asked for.
 
 1. **Export from the browser.**
    - Brave: `brave://password-manager/settings` → *Export passwords*.

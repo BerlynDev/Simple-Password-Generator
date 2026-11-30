@@ -467,7 +467,8 @@ def cmd_import_csv(args: argparse.Namespace) -> None:
 
 def cmd_import_browser(args: argparse.Namespace) -> None:
     """
-    Import the passwords CSV exported by Brave, Chrome, Edge or Firefox.
+    Import the passwords CSV exported by a browser or a password manager
+    (see pwgen.importers for the formats).
     """
     # Read and check the file BEFORE asking for the master password.
     # utf-8-sig: also accepts a file that starts with a byte order mark.
@@ -648,7 +649,8 @@ def build_parser() -> argparse.ArgumentParser:
     # import-browser
     s = sub.add_parser(
         "import-browser",
-        help="Import the passwords CSV exported by Brave, Chrome, Edge or Firefox",
+        help="Import the passwords CSV exported by a browser (Brave, Chrome, Edge, "
+             "Firefox, Safari...) or by LastPass, Bitwarden or KeePassXC",
     )
     s.add_argument("csv", type=Path, help="The exported CSV file")
     s.set_defaults(func=cmd_import_browser)
