@@ -50,6 +50,10 @@ no server — your vault is one file on your machine.
 - **Search** in the GUI (`Ctrl+F`): filters the list by label or
   username as you type. Passwords and notes are deliberately not
   searched.
+- **Sorting**: the list is A to Z by label (ignoring case). Click a
+  column heading to sort by it, click again to reverse; ▲/▼ shows the
+  current order. `pg list --sort created --reverse` does the same in the
+  CLI. Only the view changes: the vault file keeps its order.
 - **No secrets on the command line**: master and entry passwords are
   always read from a hidden prompt, never from arguments, so they don't
   end up in shell history.
@@ -220,7 +224,7 @@ runs it with no arguments — it can't pass the `gui` subcommand to
 | `init`            | Create a new vault. Prompts for the master password twice |
 | `change-master`   | Change the master password. Asks for the current one, then the new one twice. The old password stops working; there is no backup copy |
 | `add <label>`     | Generate a password and store it under `<label>`. Add `--password` to type your own instead (hidden prompt) |
-| `list`            | Show all entries (passwords are NOT printed)              |
+| `list`            | Show all entries (passwords are NOT printed), A to Z by label. `--sort username\|length\|created` and `--reverse` change the order |
 | `get <text>`      | Show the password for every entry whose label contains `<text>` |
 | `edit <label>`    | Change an entry. Only the flags you pass change: `--new-label`, `--username`, `--notes`, and either `--password` (hidden prompt) or `--generate` |
 | `remove <label>`  | Delete the entry with that label                          |

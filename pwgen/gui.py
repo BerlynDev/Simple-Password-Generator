@@ -19,6 +19,7 @@ deriving, so the window would freeze just the same (see busy_cursor).
 import tkinter as tk
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
@@ -38,7 +39,13 @@ from pwgen.importers import (
     plan_import,
 )
 from pwgen.keepass import export_kdbx
-from pwgen.session import AUTO_LOCK_MINUTES, IdleTimer, filter_entries
+from pwgen.session import (
+    AUTO_LOCK_MINUTES,
+    DEFAULT_SORT,
+    IdleTimer,
+    filter_entries,
+    sort_entries,
+)
 from pwgen.storage import (
     CorruptedVault,
     DuplicateLabel,
@@ -230,6 +237,9 @@ class App:
         self.notes_var = tk.StringVar()
         self.status_var = tk.StringVar()
         self.search_var = tk.StringVar()
+        # Order of the list: click a column heading to change it.
+        self.sort_key = DEFAULT_SORT
+        self.sort_descending = False
 
         # Secondary windows (edit dialog, password reveal) to close on lock.
         self._dialogs: list[tk.Toplevel] = []
@@ -393,8 +403,10 @@ class App:
         cols = ("label", "username", "length", "created")
         self.tree = ttk.Treeview(listf, columns=cols, show="headings", height=10)
         for c, w in zip(cols, (160, 160, 60, 200), strict=True):
-            self.tree.heading(c, text=c.capitalize())
+            # Clicking a heading sorts by that column; again reverses it.
+            self.tree.heading(c, command=partial(self._on_sort, c))
             self.tree.column(c, width=w, anchor="w")
+        self._update_headings()
         self.tree.pack(fill="both", expand=True)
 
         btns = ttk.Frame(listf)
@@ -877,6 +889,23 @@ class App:
         idx = int(selection[0])
         return self.vault.list_all()[idx]
 
+    def _on_sort(self, column: str) -> None:
+        """A column heading was clicked: sort by it, or reverse if it already is."""
+        if column == self.sort_key:
+            self.sort_descending = not self.sort_descending
+        else:
+            self.sort_key, self.sort_descending = column, False
+        self._update_headings()
+        self._refresh_entries()
+
+    def _update_headings(self) -> None:
+        """Show ▲ (A to Z, oldest first...) or ▼ next to the sorted column."""
+        for column in self.tree["columns"]:
+            text = column.capitalize()
+            if column == self.sort_key:
+                text += " ▼" if self.sort_descending else " ▲"
+            self.tree.heading(column, text=text)
+
     def _refresh_entries(self) -> None:
         """Rebuild the tree from the vault's entries matching the search box."""
         # Clear all existing rows.
@@ -885,7 +914,10 @@ class App:
         if self.locked:
             return
         entries = self.vault.list_all()
-        shown = filter_entries(entries, self.search_var.get())
+        shown = sort_entries(
+            filter_entries(entries, self.search_var.get()),
+            self.sort_key, self.sort_descending,
+        )
         # iid = position in the FULL list (not in the filtered view), so
         # selection -> index stays correct while a search is active.
         for idx, e in shown:

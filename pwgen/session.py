@@ -1,6 +1,6 @@
 """
-GUI session logic that doesn't need Tkinter: search filtering and the
-idle timer behind auto-lock.
+GUI session logic that doesn't need Tkinter: search filtering, sorting
+and the idle timer behind auto-lock.
 
 Kept separate from gui.py so it can be unit-tested without opening
 windows — the same layering idea as generator/storage vs. cli/gui.
@@ -8,6 +8,7 @@ windows — the same layering idea as generator/storage vs. cli/gui.
 
 import time
 from collections.abc import Callable, Iterable
+from datetime import UTC, datetime
 
 from pwgen.storage import Entry
 
@@ -38,6 +39,57 @@ def filter_entries(entries: Iterable[Entry], query: str) -> list[tuple[int, Entr
     (labels in old vaults may repeat), and filtering must not shift them.
     """
     return [(i, e) for i, e in enumerate(entries) if matches(e, query)]
+
+
+def _timestamp(iso: str) -> float:
+    """Seconds since the epoch for an ISO 8601 date; unreadable dates sort first."""
+    try:
+        moment = datetime.fromisoformat(iso)
+    except ValueError:
+        return float("-inf")
+    if moment.tzinfo is None:          # no zone written: the app always uses UTC
+        moment = moment.replace(tzinfo=UTC)
+    return moment.timestamp()
+
+
+# What the list can be sorted by: the GUI's columns, and `pg list --sort`.
+SORT_KEYS = ("label", "username", "length", "created")
+DEFAULT_SORT = "label"
+
+
+def sort_entries(
+    rows: Iterable[tuple[int, Entry]], key: str = DEFAULT_SORT, descending: bool = False,
+) -> list[tuple[int, Entry]]:
+    """
+    Sort (position, entry) pairs, as filter_entries returns them, by `key`.
+
+    Text is compared ignoring case, so "apple" comes before "Banana".
+    Ties (e.g. two accounts with the same username) are broken by label,
+    then by position, so the order never changes between refreshes.
+    `descending` reverses the main key only; ties stay A to Z.
+
+    Raises:
+        ValueError: if `key` isn't one of SORT_KEYS.
+    """
+    if key not in SORT_KEYS:
+        raise ValueError(f"can't sort by {key!r}; choose from {', '.join(SORT_KEYS)}")
+
+    def tie_break(row: tuple[int, Entry]) -> tuple[str, int]:
+        index, entry = row
+        return entry.label.casefold(), index
+
+    def main_key(row: tuple[int, Entry]) -> str | float:
+        entry = row[1]
+        if key == "length":
+            return entry.length
+        if key == "created":
+            return _timestamp(entry.created_at)
+        return str(getattr(entry, key)).casefold()
+
+    # Python's sort is stable: sort by the tie-breaker first, then by the
+    # main key, and rows with equal main keys keep the tie-breaker order.
+    ordered = sorted(rows, key=tie_break)
+    return sorted(ordered, key=main_key, reverse=descending)
 
 
 class IdleTimer:

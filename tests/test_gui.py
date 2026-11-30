@@ -147,6 +147,51 @@ def test_import_lists_accounts_with_a_changed_password(
     }
 
 
+def _shown(app: gui.App) -> list[str]:
+    """Labels in the list, top to bottom."""
+    return [app.tree.set(row, "label") for row in app.tree.get_children()]
+
+
+def _headings(app: gui.App) -> list[str]:
+    return [app.tree.heading(c, "text") for c in app.tree["columns"]]
+
+
+def test_list_is_sorted_by_label_and_headings_toggle(app: gui.App):
+    for label in ("netflix", "Amazon", "banco"):
+        _save(app, label)
+    assert _shown(app) == ["Amazon", "banco", "netflix"]       # A to Z, ignoring case
+    assert _headings(app) == ["Label ▲", "Username", "Length", "Created"]
+
+    app._on_sort("label")                                     # same column: reverse
+    assert _shown(app) == ["netflix", "banco", "Amazon"]
+    assert _headings(app)[0] == "Label ▼"
+
+    app._on_sort("created")                                   # new column: ascending
+    assert _shown(app) == ["netflix", "Amazon", "banco"]      # in the order saved
+    assert _headings(app) == ["Label", "Username", "Length", "Created ▲"]
+
+
+def test_sort_is_kept_while_searching_and_after_saving(app: gui.App):
+    for label in ("b-mail", "a-mail", "c-other"):
+        _save(app, label)
+    app._on_sort("label")                                     # Z to A
+    app.search_var.set("mail")
+    assert _shown(app) == ["b-mail", "a-mail"]
+    app.search_var.set("")
+    _save(app, "d-new")
+    assert _shown(app) == ["d-new", "c-other", "b-mail", "a-mail"]
+
+
+def test_sorted_rows_still_open_the_right_entry(app: gui.App):
+    # Rows are tied to the entry's position in the vault, not on screen.
+    for label in ("zeta", "alpha"):
+        _save(app, label)
+    top = app.tree.get_children()[0]
+    app.tree.selection_set(top)
+    selected = app._selected_entry()
+    assert selected is not None and selected.label == "alpha"
+
+
 def test_unlocking_brings_a_fresh_suggestion(
     app: gui.App, monkeypatch: pytest.MonkeyPatch
 ):

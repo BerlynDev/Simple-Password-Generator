@@ -30,6 +30,7 @@ from pwgen.importers import (
     plan_import,
 )
 from pwgen.keepass import export_kdbx
+from pwgen.session import DEFAULT_SORT, SORT_KEYS, sort_entries
 from pwgen.storage import (
     CorruptedVault,
     Entry,
@@ -323,8 +324,9 @@ def cmd_list(args: argparse.Namespace) -> None:
     if not entries:
         print("(vault is empty)", file=sys.stderr)
         return
+    rows = sort_entries(enumerate(entries), args.sort, args.reverse)
     # Plain TSV makes this easy to pipe into other tools.
-    for e in entries:
+    for _, e in rows:
         print(f"{e.label}\t{e.username}\tlen={e.length}\t{e.created_at}")
 
 
@@ -619,6 +621,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     # list
     s = sub.add_parser("list", help="List entries (passwords NOT shown)")
+    s.add_argument(
+        "--sort", choices=SORT_KEYS, default=DEFAULT_SORT,
+        help=f"Order of the list (default: {DEFAULT_SORT}, A to Z ignoring case; "
+             "created: oldest first)",
+    )
+    s.add_argument("--reverse", action="store_true", help="Reverse the order")
     s.set_defaults(func=cmd_list)
 
     # get

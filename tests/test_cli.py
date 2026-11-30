@@ -928,3 +928,47 @@ def test_export_keepass_warns_about_weak_password(
     main(["--vault", str(vault), "export-keepass", str(kdbx)])
     assert "looks weak" in capsys.readouterr().err
     assert kdbx.exists()
+
+
+# --- list order -------------------------------------------------------------
+
+def _vault_to_sort(vault: Path) -> None:
+    v = Vault.create(vault, "m")
+    v.add(Entry(label="netflix", username="me", password="12345678",
+                created_at="2025-03-01T10:00:00+00:00"))
+    v.add(Entry(label="Amazon", username="zoe", password="123456",
+                created_at="2024-01-01T10:00:00+00:00"))
+    v.add(Entry(label="banco", username="ana", password="1234567890",
+                created_at="2026-07-01T10:00:00+00:00"))
+    v.save()
+
+
+def _listed(vault: Path, monkeypatch: pytest.MonkeyPatch,
+            capsys: pytest.CaptureFixture, *options: str) -> list[str]:
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "list", *options])
+    out, _ = capsys.readouterr()
+    return [line.split("\t")[0] for line in out.splitlines()]
+
+
+@pytest.mark.parametrize(("options", "expected"), [
+    ((), ["Amazon", "banco", "netflix"]),                     # A to Z by default
+    (("--sort", "username"), ["banco", "netflix", "Amazon"]),  # ana, me, zoe
+    (("--sort", "created"), ["Amazon", "netflix", "banco"]),   # oldest first
+    (("--sort", "length"), ["Amazon", "netflix", "banco"]),
+    (("--reverse",), ["netflix", "banco", "Amazon"]),
+    (("--sort", "created", "--reverse"), ["banco", "netflix", "Amazon"]),  # newest first
+])
+def test_list_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+    options: tuple[str, ...], expected: list[str],
+):
+    vault = tmp_path / "v.json"
+    _vault_to_sort(vault)
+    assert _listed(vault, monkeypatch, capsys, *options) == expected
+
+
+def test_list_rejects_unknown_sort(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("getpass.getpass", _must_not_prompt)
+    with pytest.raises(SystemExit):
+        main(["--vault", str(tmp_path / "v.json"), "list", "--sort", "password"])
