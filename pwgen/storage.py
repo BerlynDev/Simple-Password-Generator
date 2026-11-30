@@ -566,29 +566,40 @@ class Vault:
             "ciphertext": ciphertext.decode("ascii"),
         }
 
-        # Atomic write pattern: temp file in same directory, then rename.
-        tmp = self._path.with_suffix(self._path.suffix + ".tmp")
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(json.dumps(envelope, indent=2))
-                f.flush()
-                # flush() only hands the data to the OS; fsync() forces it
-                # onto the disk. Without it, a power cut right after the
-                # rename could leave an empty or partial vault file.
-                os.fsync(f.fileno())
-            os.replace(tmp, self._path)  # atomic on Windows and POSIX
-        except BaseException:
-            # Don't leave a stray (encrypted, but useless) .tmp behind.
-            # The original vault is untouched because replace() never ran.
-            tmp.unlink(missing_ok=True)
-            raise
+        write_atomically(self._path, json.dumps(envelope, indent=2).encode("utf-8"))
 
-        # On POSIX, the rename itself lives in the directory entry, which
-        # needs its own fsync to be durable. Windows has no equivalent
-        # (you can't open a directory as a file there), so skip it.
-        if os.name == "posix":
-            dir_fd = os.open(self._path.parent, os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
+
+def write_atomically(path: Path, data: bytes) -> None:
+    """
+    Replace `path` with `data` so that a crash can never leave it half written.
+
+    Write to a temp file in the same directory, force it onto the disk,
+    then rename it over the target. If the program crashes or the power
+    goes mid-write, the old file is still intact. A naive
+    `path.write_bytes(...)` would leave a truncated file instead.
+    """
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            # flush() only hands the data to the OS; fsync() forces it
+            # onto the disk. Without it, a power cut right after the
+            # rename could leave an empty or partial file.
+            os.fsync(f.fileno())
+        os.replace(tmp, path)  # atomic on Windows and POSIX
+    except BaseException:
+        # Don't leave a stray .tmp behind. The original file is
+        # untouched because replace() never ran.
+        tmp.unlink(missing_ok=True)
+        raise
+
+    # On POSIX, the rename itself lives in the directory entry, which
+    # needs its own fsync to be durable. Windows has no equivalent
+    # (you can't open a directory as a file there), so skip it.
+    if os.name == "posix":
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)

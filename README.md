@@ -53,6 +53,9 @@ no server — your vault is one file on your machine.
 - **Import from your browser**: reads the passwords file exported by
   Brave, Chrome, Edge or Firefox (`import-browser`, or Import… in the
   GUI), skipping logins you already have.
+- **Export to KeePass (.kdbx)**, to use your passwords on Android with
+  KeePassDX (or with KeePassXC, KeePass, Strongbox…). The file is
+  encrypted with its own password and Argon2id.
 - **Plaintext export** for migration to another tool, with an explicit
   warning before writing.
 
@@ -218,6 +221,7 @@ runs it with no arguments — it can't pass the `gui` subcommand to
 | `remove <label>`  | Delete the entry with that label                          |
 | `gen`             | Generate a password, do not save                          |
 | `import-browser <f>` | Import the passwords CSV exported by Brave, Chrome, Edge or Firefox (see [Moving from a browser](#moving-from-a-browsers-password-manager)) |
+| `export-keepass <f>` | Export every entry to a KeePass `.kdbx` file. Asks for a password for the file. `--force` overwrites an existing file (see [Using it on Android](#using-it-on-android)) |
 | `import-csv <f>`  | Import the legacy `SavedPws.csv` format (one pw per line) |
 | `gui`             | Launch the Tkinter window                                 |
 
@@ -266,6 +270,34 @@ How the import works:
 - The file is checked before the master password is asked for, and the
   import is all or nothing: if anything fails, the vault is unchanged.
 
+## Using it on Android
+
+This app runs on a computer. To have your passwords on an Android phone,
+with autofill in apps and browsers, export them to KeePass format and
+open the file with [KeePassDX](https://www.keepassdx.com/) (free, open
+source):
+
+1. `pg export-keepass passwords.kdbx`, or **Vault → Export to KeePass
+   (.kdbx)…** in the GUI. Choose a password for the file; reusing your
+   master password is fine.
+2. Copy `passwords.kdbx` to the phone (USB, or a synced folder such as
+   Syncthing or a cloud drive — the file is encrypted, so that's safe).
+3. In KeePassDX, open the file with that password, then enable it as
+   the autofill service when it offers.
+
+The export is a snapshot: changes made here don't reach the phone until
+you export again (with `--force` to replace the old file), and changes
+made in KeePassDX don't come back to this vault.
+
+What's in the file: each entry's label (as the title), username,
+password and notes, with creation and modification times. URLs saved by
+the browser import go into KeePass's URL field, which autofill uses.
+The file is KDBX 4: AES-256 with an Argon2id key using the same settings
+as the vault, HMAC-authenticated blocks, and passwords additionally
+protected inside the decrypted XML, as the format specifies. The tests
+open every export with [pykeepass](https://github.com/libkeepass/pykeepass),
+an independent KeePass implementation.
+
 ## Vault file format
 
 ```json
@@ -303,6 +335,7 @@ pwgen/
 ├── strength.py     Entropy estimation in bits.
 ├── storage.py      Encrypted vault (Fernet + Argon2id; reads legacy PBKDF2).
 ├── importers.py    Reads browser password exports (Brave, Chrome, Edge, Firefox).
+├── keepass.py      Writes KeePass (.kdbx 4) files, e.g. for KeePassDX on Android.
 ├── cli.py          argparse subcommands.
 ├── session.py      GUI logic without Tk: search filter, idle timer.
 ├── gui.py          Tkinter window. Wraps the same backend.
@@ -332,8 +365,10 @@ and pull request, with tests on both Ubuntu and Windows. Tool settings
 live in `pyproject.toml`.
 
 Tests cover the generator, the strength meter, the encrypted vault
-(round-trip, wrong password, tampering detection), and the CLI
-(end-to-end with mocked password input). The GUI is intentionally
+(round-trip, wrong password, tampering detection), the browser import,
+the KeePass export (each file is read back with pykeepass, installed by
+`requirements-dev.txt`), and the CLI (end-to-end with mocked password
+input). The GUI is intentionally
 not tested at the widget level — the layers underneath are.
 
 ## License

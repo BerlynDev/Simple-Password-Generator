@@ -560,8 +560,37 @@ def test_weak_master_password_warns_but_is_allowed(
 # --- passphrases -------------------------------------------------------------
 
 def _is_passphrase(pw: str, words: int, separator: str = "-") -> bool:
-    parts = pw.split(separator)
-    return len(parts) == words and all(p.lower() in WORDS for p in parts)
+    """
+    True if `pw` is exactly `words` wordlist words joined by `separator`.
+
+    A plain split isn't enough: four EFF words contain a hyphen
+    ("drop-down", "t-shirt", ...), so with the default "-" separator
+    "t-shirt-cable" is 2 words, not 3. Try every way of regrouping the
+    pieces instead.
+    """
+    known = {w.lower() for w in WORDS}
+    parts = pw.lower().split(separator)
+
+    def fits(start: int, remaining: int) -> bool:
+        if start == len(parts):
+            return remaining == 0
+        return remaining > 0 and any(
+            separator.join(parts[start:end]) in known and fits(end, remaining - 1)
+            for end in range(start + 1, len(parts) + 1)
+        )
+
+    return fits(0, words)
+
+
+@pytest.mark.parametrize("pw, words", [
+    ("t-shirt-cable-yo-yo", 3),     # hyphenated words count once
+    ("t-shirt-cable", 2),
+    ("cable-cable", 3),
+    ("cable-notaword", 2),
+])
+def test_is_passphrase_helper(pw: str, words: int):
+    expected = pw in {"t-shirt-cable-yo-yo", "t-shirt-cable"}
+    assert _is_passphrase(pw, words) is expected
 
 
 def test_gen_passphrase_defaults(capsys: pytest.CaptureFixture):
@@ -803,3 +832,72 @@ def test_import_browser_accepts_byte_order_mark(
     monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
     main(["--vault", str(vault), "import-browser", str(csv)])
     assert len(Vault.open(vault, "m").list_all()) == 2
+
+
+# --- export-keepass --------------------------------------------------------
+
+def test_export_keepass_writes_a_file_keepass_can_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    from pykeepass import PyKeePass
+
+    vault, kdbx = tmp_path / "v.json", tmp_path / "out.kdbx"
+    _vault_with_master(vault, monkeypatch)
+    v = Vault.open(vault, "m")
+    v.add(Entry(label="github", username="me", password="gh-secret"))
+    v.save()
+
+    # master password, then the KeePass file password twice
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "kp-pass", "kp-pass"))
+    main(["--vault", str(vault), "export-keepass", str(kdbx)])
+    assert "Exported 1 password(s)" in capsys.readouterr().err
+
+    [entry] = PyKeePass(str(kdbx), password="kp-pass").entries
+    assert (entry.title, entry.username, entry.password) == ("github", "me", "gh-secret")
+
+
+def test_export_keepass_refuses_to_overwrite_before_unlocking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    kdbx = tmp_path / "out.kdbx"
+    kdbx.write_bytes(b"someone's existing database")
+    monkeypatch.setattr("getpass.getpass", _must_not_prompt)
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(tmp_path / "v.json"), "export-keepass", str(kdbx)])
+    assert "already exists" in str(exc.value.code)
+    assert kdbx.read_bytes() == b"someone's existing database"
+
+
+def test_export_keepass_force_overwrites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from pykeepass import PyKeePass
+
+    vault, kdbx = tmp_path / "v.json", tmp_path / "out.kdbx"
+    kdbx.write_bytes(b"old")
+    _vault_with_master(vault, monkeypatch)
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "kp", "kp"))
+    main(["--vault", str(vault), "export-keepass", str(kdbx), "--force"])
+    assert PyKeePass(str(kdbx), password="kp").entries == []
+
+
+def test_export_keepass_mismatched_passwords_write_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault, kdbx = tmp_path / "v.json", tmp_path / "out.kdbx"
+    _vault_with_master(vault, monkeypatch)
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "one", "two"))
+    with pytest.raises(SystemExit, match="don't match"):
+        main(["--vault", str(vault), "export-keepass", str(kdbx)])
+    assert not kdbx.exists()
+
+
+def test_export_keepass_warns_about_weak_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault, kdbx = tmp_path / "v.json", tmp_path / "out.kdbx"
+    _vault_with_master(vault, monkeypatch)
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "abc", "abc"))
+    main(["--vault", str(vault), "export-keepass", str(kdbx)])
+    assert "looks weak" in capsys.readouterr().err
+    assert kdbx.exists()
