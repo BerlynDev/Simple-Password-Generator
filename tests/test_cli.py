@@ -968,6 +968,25 @@ def test_list_order(
     assert _listed(vault, monkeypatch, capsys, *options) == expected
 
 
+def test_list_shows_and_sorts_by_site(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture,
+):
+    vault = tmp_path / "v.json"
+    v = Vault.create(vault, "m")
+    v.add(Entry(label="Work mail", password="p", notes="URL: https://mail.google.com/"))
+    v.add(Entry(label="wifi", password="p"))
+    v.add(Entry(label="Amazon", password="p", notes="URL: https://www.amazon.com/x"))
+    v.save()
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "list", "--sort", "site"])
+    out, _ = capsys.readouterr()
+    rows = [line.split("\t") for line in out.splitlines()]
+    assert [(r[0], r[-1]) for r in rows] == [
+        ("Amazon", "amazon.com"), ("Work mail", "google.com"), ("wifi", ""),
+    ]
+
+
 def test_list_rejects_unknown_sort(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("getpass.getpass", _must_not_prompt)
     with pytest.raises(SystemExit):

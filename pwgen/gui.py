@@ -19,10 +19,12 @@ deriving, so the window would freeze just the same (see busy_cursor).
 import tkinter as tk
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+from pwgen import clipboard
 from pwgen.generator import (
     DEFAULT_WORDS,
     MAX_WORDS,
@@ -44,6 +46,7 @@ from pwgen.session import (
     DEFAULT_SORT,
     IdleTimer,
     filter_entries,
+    site_of,
     sort_entries,
 )
 from pwgen.storage import (
@@ -87,6 +90,20 @@ IDLE_CHECK_MS = 5_000
 # ---------------------------------------------------------------------------
 # busy cursor
 # ---------------------------------------------------------------------------
+
+def _short_date(iso: str) -> str:
+    """
+    An entry's date as local "YYYY-MM-DD HH:MM", for the list. Stored
+    dates are full ISO 8601 in UTC; unreadable ones are shown as stored.
+    """
+    try:
+        moment = datetime.fromisoformat(iso)
+    except ValueError:
+        return iso
+    if moment.tzinfo is None:          # no zone written: the app always uses UTC
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone().strftime("%Y-%m-%d %H:%M")
+
 
 @contextmanager
 def busy_cursor(root: tk.Misc) -> Iterator[None]:
@@ -400,9 +417,11 @@ class App:
         self.search_entry.bind("<Escape>", lambda _e: self.search_var.set(""))
 
         # Treeview = a multi-column list with selection.
-        cols = ("label", "username", "length", "created")
+        # "site": the site from the entry's "URL: ..." notes line (e.g.
+        # google.com), so all accounts of one site can be sorted together.
+        cols = ("label", "site", "username", "length", "created")
         self.tree = ttk.Treeview(listf, columns=cols, show="headings", height=10)
-        for c, w in zip(cols, (160, 160, 60, 200), strict=True):
+        for c, w in zip(cols, (150, 130, 150, 60, 130), strict=True):
             # Clicking a heading sorts by that column; again reverses it.
             self.tree.heading(c, command=partial(self._on_sort, c))
             self.tree.column(c, width=w, anchor="w")
@@ -762,16 +781,24 @@ class App:
 
     # --- helpers ---
 
+    def copy_password(self, password: str) -> None:
+        """Copy a password (the dialogs' Copy buttons); cleared after a while."""
+        if password:
+            self._copy_to_clipboard(password)
+
     def _copy_to_clipboard(self, text: str) -> None:
         """
         Copy `text` and schedule the clipboard to be wiped.
 
         Passwords left on the clipboard leak easily: clipboard-history
         tools, sync to other devices, or simply pasting into the wrong
-        chat later. So we clear it after CLIPBOARD_CLEAR_SECONDS.
+        chat later. So we clear it after CLIPBOARD_CLEAR_SECONDS, and on
+        Windows also keep it out of the Win+V history and cloud sync
+        (see pwgen.clipboard).
         """
-        self.root.clipboard_clear()
-        self.root.clipboard_append(text)
+        if not clipboard.copy_private(text):
+            self.root.clipboard_clear()          # not Windows, or it refused
+            self.root.clipboard_append(text)
         self._clipboard_secret = text
 
         # A new copy restarts the countdown instead of stacking timers.
@@ -784,20 +811,38 @@ class App:
             f"Copied — clipboard clears in {CLIPBOARD_CLEAR_SECONDS} s",
         )
 
+    def copy_username(self, username: str) -> None:
+        """
+        Copy a username: plain copy, no auto-clear. It isn't secret, and
+        a password copied before is no longer on the clipboard anyway
+        (the pending clear then leaves the username alone).
+        """
+        if not username:
+            self.status_var.set("No username to copy.")
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(username)
+        self.status_var.set("Username copied.")
+
     def _clear_clipboard(self) -> None:
         """Wipe the clipboard, but only if it still holds OUR password."""
         self._clipboard_timer = None
-        try:
-            current = self.root.clipboard_get()
-        except tk.TclError:          # clipboard empty or non-text content
-            current = None
+        if clipboard.available():
+            # Ask Windows: Tk's own view lags until it processes events.
+            current = clipboard.read_text()
+        else:
+            try:
+                current = self.root.clipboard_get()
+            except tk.TclError:      # clipboard empty or non-text content
+                current = None
         # If the user has since copied something else (a URL, some text),
         # leave it alone — wiping it would be surprising and annoying.
         if current is not None and current == self._clipboard_secret:
-            self.root.clipboard_clear()
-            # Tk only hands its clipboard to the OS lazily; update() makes
-            # sure the now-empty clipboard is published right away.
-            self.root.update()
+            if not clipboard.clear():
+                self.root.clipboard_clear()
+                # Tk only hands its clipboard to the OS lazily; update()
+                # makes sure the now-empty clipboard is published right away.
+                self.root.update()
             self.status_var.set("Clipboard cleared.")
         else:
             self.status_var.set("")
@@ -923,7 +968,8 @@ class App:
         for idx, e in shown:
             self.tree.insert(
                 "", "end", iid=str(idx),
-                values=(e.label, e.username, e.length, e.created_at),
+                values=(e.label, site_of(e), e.username, e.length,
+                        _short_date(e.created_at)),
             )
         if self.search_var.get().strip():
             self.status_var.set(f"Showing {len(shown)} of {len(entries)} entries.")
@@ -979,6 +1025,10 @@ class EditDialog:
         ttk.Entry(f, textvariable=self.username_var, width=40).grid(
             row=1, column=1, columnspan=2, sticky="we", pady=2,
         )
+        # Copy what's in the box now, edits included.
+        ttk.Button(
+            f, text="Copy", command=lambda: self.app.copy_username(self.username_var.get()),
+        ).grid(row=1, column=3, padx=(4, 0), pady=2)
 
         # Password is masked by default — someone may be looking at the screen.
         ttk.Label(f, text="Password:").grid(row=2, column=0, sticky="w", pady=2)
@@ -986,6 +1036,9 @@ class EditDialog:
             f, textvariable=self.password_var, width=40, show="*", font=("Courier", 10),
         )
         self.password_entry.grid(row=2, column=1, columnspan=2, sticky="we", pady=2)
+        ttk.Button(
+            f, text="Copy", command=lambda: self.app.copy_password(self.password_var.get()),
+        ).grid(row=2, column=3, padx=(4, 0), pady=2)
         ttk.Checkbutton(
             f, text="Show", variable=self.show_var, command=self._toggle_show,
         ).grid(row=3, column=1, sticky="w")
@@ -999,7 +1052,7 @@ class EditDialog:
         )
 
         btns = ttk.Frame(f)
-        btns.grid(row=5, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        btns.grid(row=5, column=0, columnspan=4, sticky="e", pady=(10, 0))
         ttk.Button(btns, text="Cancel", command=self.win.destroy).pack(side="right")
         ttk.Button(btns, text="Save", command=self._on_save).pack(side="right", padx=4)
 
@@ -1054,17 +1107,34 @@ class RevealDialog:
 
         f = ttk.Frame(self.win, padding=12)
         f.pack(fill="both", expand=True)
-        # A read-only Entry instead of a Label: the text can be selected.
-        value = tk.StringVar(value=entry.password)
-        ttk.Entry(
-            f, textvariable=value, state="readonly", font=("Courier", 11),
-            width=max(20, min(len(entry.password) + 2, 60)),
-        ).pack(fill="x")
+        width = max(20, min(max(len(entry.password), len(entry.username)) + 2, 60))
+
+        # Read-only Entries instead of Labels: the text can be selected.
+        # Each has a Copy button; see App.copy_username / copy_password.
+        self.username_var = tk.StringVar(value=entry.username)
+        self.password_var = tk.StringVar(value=entry.password)
+        rows = (
+            ("Username:", self.username_var, "TkDefaultFont",
+             lambda: app.copy_username(entry.username)),
+            ("Password:", self.password_var, "Courier 11",
+             lambda: app.copy_password(entry.password)),
+        )
+        for row, (text, var, font, copy) in enumerate(rows):
+            ttk.Label(f, text=text).grid(row=row, column=0, sticky="w", pady=2)
+            ttk.Entry(f, textvariable=var, state="readonly", font=font, width=width).grid(
+                row=row, column=1, sticky="we", padx=4, pady=2,
+            )
+            ttk.Button(f, text="Copy", command=copy).grid(row=row, column=2, pady=2)
+        f.columnconfigure(1, weight=1)
+
         ttk.Label(
             f, foreground="gray",
-            text=f"Also copied to the clipboard — cleared in {CLIPBOARD_CLEAR_SECONDS} s.",
-        ).pack(anchor="w", pady=(6, 0))
-        ttk.Button(f, text="Close", command=self.win.destroy).pack(anchor="e", pady=(8, 0))
+            text="The password is already copied. It's cleared from the clipboard "
+                 f"in {CLIPBOARD_CLEAR_SECONDS} s.",
+        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        ttk.Button(f, text="Close", command=self.win.destroy).grid(
+            row=3, column=0, columnspan=3, sticky="e", pady=(8, 0),
+        )
 
         self.win.bind("<Escape>", lambda _e: self.win.destroy())
         self.win.bind("<Return>", lambda _e: self.win.destroy())
