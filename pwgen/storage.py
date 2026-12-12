@@ -20,7 +20,9 @@ The `ciphertext` decrypts to a JSON blob:
     {"entries": [{"label": "...", "username": "...", ...}, ...]}
 
 Master password is never stored. If lost, the vault is unrecoverable —
-that is the correct behavior, not a bug.
+that is the correct behavior, not a bug. It's normalized to Unicode NFC
+before use, so an accented letter unlocks the vault however the keyboard
+or system encoded it (see normalize_master_password).
 
 Several programs may have the same vault open (the GUI, and `pg` in a
 terminal). Each one remembers a fingerprint of the file as it read or
@@ -35,6 +37,7 @@ import json
 import os
 import secrets
 import tempfile
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
@@ -251,6 +254,41 @@ ARGON2ID_DEFAULTS = KdfParams(ARGON2ID, iterations=3, memory_kib=64 * 1024, lane
 KDF_FOR_NEW_VAULTS = ARGON2ID_DEFAULTS
 
 
+# --- master password normalization ---------------------------------------
+#
+# The same text can be stored as different code points. "ñ" is either
+# one character (U+00F1) or "n" plus a combining tilde (U+006E U+0303);
+# both look identical, but they encode to different bytes, so they would
+# derive different keys. Which one you get depends on the keyboard, the
+# operating system, or where the password was pasted from: a vault
+# created on one machine could refuse its correct password on another.
+#
+# NFC ("composed") turns every such sequence into its one standard form.
+# It only merges strings that are the same text; it never changes what
+# you see. (NFKC, which NIST also allows, goes further: it turns "²" into
+# "2" and full-width letters into plain ones. That merges passwords that
+# look different, so we don't use it. NFC is also what RFC 8265, the
+# standard for passwords in internet protocols, uses.)
+
+def normalize_master_password(password: str) -> str:
+    """The NFC form of `password`: what new keys are derived from."""
+    return unicodedata.normalize("NFC", password)
+
+
+def _master_password_forms(password: str) -> list[str]:
+    """
+    Every form of `password` to try when unlocking, the NFC one first.
+
+    Vaults made before normalization was added derived their key from
+    the password exactly as typed, which may have been composed or
+    decomposed. So we also try it as typed and fully decomposed (NFD).
+    For plain ASCII all three are the same, and we derive only once.
+    """
+    forms = [normalize_master_password(password), password,
+             unicodedata.normalize("NFD", password)]
+    return list(dict.fromkeys(forms))       # drop duplicates, keep order
+
+
 # --- vault ---------------------------------------------------------------
 
 class Vault:
@@ -285,6 +323,10 @@ class Vault:
         # should be no file yet" (a vault being created). save() compares
         # it with the file on disk to notice changes made by others.
         self._fingerprint: bytes | None = None
+        # True when the key came from a non-NFC form of the master password
+        # (a vault made before normalization). It then needs re-keying with
+        # the NFC form, like an older KDF does: see needs_kdf_upgrade.
+        self._unnormalized_key = False
 
     # --- factory methods ---
 
@@ -296,21 +338,40 @@ class Vault:
 
         salt = secrets.token_bytes(SALT_LENGTH)
         kdf = KDF_FOR_NEW_VAULTS
-        vault = cls(
-            path=path, key=kdf.derive(master_password, salt), salt=salt, kdf=kdf, entries=[],
-        )
+        key = kdf.derive(normalize_master_password(master_password), salt)
+        vault = cls(path=path, key=key, salt=salt, kdf=kdf, entries=[])
         vault.save()
         return vault
 
     @classmethod
     def open(cls, path: Path, master_password: str) -> "Vault":
-        """Load and decrypt an existing vault."""
+        """
+        Load and decrypt an existing vault.
+
+        Tries the NFC form of the password first, then the forms an older
+        vault may have used (see _master_password_forms). A wrong password
+        with accents therefore costs up to three key derivations; one
+        with only ASCII still costs one.
+
+        Raises:
+            WrongMasterPassword: no form of the password decrypts it.
+            CorruptedVault: the file isn't a valid vault.
+        """
         raw, kdf, salt, ciphertext = _read_envelope(path)
-        key = kdf.derive(master_password, salt)
-        entries = _decrypt_entries(key, ciphertext)
-        vault = cls(path=path, key=key, salt=salt, kdf=kdf, entries=entries)
-        vault._fingerprint = hashlib.sha256(raw).digest()
-        return vault
+        forms = _master_password_forms(master_password)
+        for tried, form in enumerate(forms, start=1):
+            key = kdf.derive(form, salt)
+            try:
+                entries = _decrypt_entries(key, ciphertext)
+            except WrongMasterPassword:
+                if tried == len(forms):
+                    raise
+                continue
+            vault = cls(path=path, key=key, salt=salt, kdf=kdf, entries=entries)
+            vault._fingerprint = hashlib.sha256(raw).digest()
+            vault._unnormalized_key = tried > 1
+            return vault
+        raise AssertionError("unreachable: forms is never empty")
 
     def reload(self) -> bool:
         """
@@ -520,8 +581,17 @@ class Vault:
 
     @property
     def needs_kdf_upgrade(self) -> bool:
-        """True if the vault uses older/weaker settings than new vaults do."""
-        return self._kdf != KDF_FOR_NEW_VAULTS
+        """
+        True if the vault should be re-encrypted with upgrade_kdf(): it
+        uses older/weaker settings than new vaults do, or its key came
+        from a master password that wasn't normalized.
+        """
+        return self._kdf != KDF_FOR_NEW_VAULTS or self._unnormalized_key
+
+    @property
+    def needs_normalization(self) -> bool:
+        """True if the key came from a non-NFC form of the master password."""
+        return self._unnormalized_key
 
     def check_master_password(self, candidate: str) -> bool:
         """
@@ -531,13 +601,16 @@ class Vault:
         takes the same time whether the first or the last byte differs, so
         the comparison itself leaks nothing through timing.
         """
-        key = self._kdf.derive(candidate, self._salt)
-        return hmac.compare_digest(key, self._key)
+        return any(
+            hmac.compare_digest(self._kdf.derive(form, self._salt), self._key)
+            for form in _master_password_forms(candidate)
+        )
 
     def upgrade_kdf(self, master_password: str) -> None:
         """
         Re-encrypt with the current KDF settings (e.g. PBKDF2 -> Argon2id),
-        keeping the same master password. Call right after open(), which is
+        and from the NFC form of the master password, keeping the same
+        password. Call right after open(), which is
         the only moment we have the password.
 
         Raises:
@@ -575,20 +648,21 @@ class Vault:
 
     def _rekey(self, password: str) -> None:
         """
-        Derive a new key from `password` with a fresh salt and the current
-        KDF settings, then save. All or nothing: on failure the old key,
+        Derive a new key from `password` (its NFC form) with a fresh salt
+        and the current KDF settings, then save. All or nothing: on failure the old key,
         salt and settings are restored in memory (and the old file is
         untouched, see save()).
         """
-        old_state = (self._key, self._salt, self._kdf)
+        old_state = (self._key, self._salt, self._kdf, self._unnormalized_key)
 
         self._salt = secrets.token_bytes(SALT_LENGTH)
         self._kdf = KDF_FOR_NEW_VAULTS
-        self._key = self._kdf.derive(password, self._salt)
+        self._key = self._kdf.derive(normalize_master_password(password), self._salt)
+        self._unnormalized_key = False
         try:
             self.save()
         except BaseException:
-            self._key, self._salt, self._kdf = old_state
+            self._key, self._salt, self._kdf, self._unnormalized_key = old_state
             raise
 
     # --- persistence ---

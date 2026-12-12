@@ -739,6 +739,29 @@ def test_unlocking_legacy_vault_upgrades_it_once(
     assert "Upgraded" not in capsys.readouterr().err         # only the first time
 
 
+def test_vault_from_before_normalization_is_rekeyed_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    decomposed = "contraseña"                      # "ñ" as "n" + combining tilde
+    monkeypatch.setattr(storage, "normalize_master_password", lambda p: p)
+    v = Vault.create(vault, decomposed)                   # as older versions did
+    v.add(Entry(label="github", password="secret"))
+    v.save()
+    monkeypatch.undo()
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass(decomposed))
+    main(["--vault", str(vault), "list"])
+    out, err = capsys.readouterr()
+    assert "accented letters" in err
+    assert "Upgraded vault key derivation" not in err      # same KDF as before
+    assert "github" in out
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("contraseña"))
+    main(["--vault", str(vault), "list"])
+    assert "accented" not in capsys.readouterr().err      # only the first time
+
+
 def test_failed_upgrade_warns_and_continues(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ):

@@ -41,6 +41,40 @@ def test_clear_empties_the_clipboard():
     assert clipboard.read_format("CanIncludeInClipboardHistory") is None
 
 
+@windows_only
+@pytest.mark.usefixtures("keep_clipboard")
+@pytest.mark.parametrize("failing_call", [1, 2, 3, 4])   # 3 opt-out formats, then the text
+def test_a_failed_copy_leaves_nothing_behind(
+    monkeypatch: pytest.MonkeyPatch, failing_call: int,
+):
+    # Whatever step Windows refuses, no text is left on the clipboard
+    # without its opt-out formats (it would go straight into Win+V).
+    clipboard.copy_private("what was there")
+    real_set_data = clipboard._Win32.set_data
+    calls = 0
+
+    def flaky_set_data(self: clipboard._Win32, fmt: int, data: bytes) -> bool:
+        nonlocal calls
+        calls += 1
+        return False if calls == failing_call else real_set_data(self, fmt, data)
+
+    monkeypatch.setattr(clipboard._Win32, "set_data", flaky_set_data)
+    assert clipboard.copy_private("s3cret!") is False
+    assert clipboard.read_text() is None
+    for name in clipboard.PRIVATE_FORMATS:
+        assert clipboard.read_format(name) is None, name
+
+
+@windows_only
+@pytest.mark.usefixtures("keep_clipboard")
+def test_a_clipboard_held_by_another_app_is_left_alone(monkeypatch: pytest.MonkeyPatch):
+    clipboard.copy_private("what was there")
+    monkeypatch.setattr(clipboard._Win32, "open", lambda self: False)
+    assert clipboard.copy_private("s3cret!") is False
+    monkeypatch.undo()
+    assert clipboard.read_text() == "what was there"
+
+
 def test_elsewhere_it_reports_it_did_nothing(monkeypatch: pytest.MonkeyPatch):
     # The GUI then falls back to Tk's plain clipboard.
     monkeypatch.setattr(clipboard.sys, "platform", "linux")

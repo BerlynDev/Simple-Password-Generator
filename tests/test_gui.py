@@ -230,13 +230,14 @@ class FakeClipboard:
         self.text: str | None = None
         self.private = False        # copied with the Win+V opt-out
         self.windows = True         # False: pwgen.clipboard isn't available
+        self.busy = False           # True: another app holds the Windows clipboard
 
     # pwgen.clipboard
     def available(self) -> bool:
         return self.windows
 
     def copy_private(self, text: str) -> bool:
-        if not self.windows:
+        if not self.windows or self.busy:
             return False
         self.text, self.private = text, True
         return True
@@ -352,6 +353,33 @@ def test_without_the_windows_api_tk_is_used(app: gui.App, fake_clipboard: FakeCl
     app.copy_password("secret")
     assert (fake_clipboard.text, fake_clipboard.private) == ("secret", False)
     app._clear_clipboard()
+    assert fake_clipboard.text is None
+
+
+def test_busy_windows_clipboard_is_not_bypassed(
+    app: gui.App, fake_clipboard: FakeClipboard, monkeypatch: pytest.MonkeyPatch,
+):
+    # A plain Tk copy would land in the Win+V history: say so, copy nothing.
+    warnings: list[str] = []
+    monkeypatch.setattr(gui.messagebox, "showwarning", lambda title, msg: warnings.append(title))
+    fake_clipboard.text = "what was there"
+    fake_clipboard.busy = True
+    app.copy_password("secret")
+    assert warnings == ["Not copied"]
+    assert fake_clipboard.text == "what was there"
+    assert app._clipboard_timer is None              # nothing of ours to wipe
+    assert "clears in" not in app.status_var.get()
+
+
+def test_a_busy_clipboard_keeps_the_earlier_countdown(
+    app: gui.App, fake_clipboard: FakeClipboard, monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(gui.messagebox, "showwarning", lambda *a: None)
+    app.copy_password("first")
+    fake_clipboard.busy = True
+    app.copy_password("second")
+    fake_clipboard.busy = False
+    app._clear_clipboard()                           # the first copy's timer
     assert fake_clipboard.text is None
 
 

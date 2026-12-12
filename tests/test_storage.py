@@ -760,3 +760,117 @@ def test_vault_file_is_private_to_its_owner(tmp_path: Path):
     path = tmp_path / "v.json"
     Vault.create(path, MASTER)
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+# --- Unicode normalization of the master password ---------------------------
+
+# The same text, encoded two ways: "ñ" as one character, or as "n" plus a
+# combining tilde. They look identical but are different strings.
+COMPOSED = "contraseña café"
+DECOMPOSED = "contraseña café"
+
+
+def _vault_made_before_normalization(
+    path: Path, password: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A vault whose key came from `password` exactly as typed."""
+    monkeypatch.setattr(storage, "normalize_master_password", lambda p: p)
+    v = Vault.create(path, password)
+    v.add(Entry(label="github", password="secret"))
+    v.save()
+    monkeypatch.undo()
+
+
+def test_the_two_spellings_really_differ():
+    assert COMPOSED != DECOMPOSED
+    assert COMPOSED.encode("utf-8") != DECOMPOSED.encode("utf-8")
+
+
+@pytest.mark.parametrize(("created_with", "opened_with"), [
+    (COMPOSED, DECOMPOSED), (DECOMPOSED, COMPOSED),
+])
+def test_either_spelling_opens_the_vault(
+    tmp_path: Path, created_with: str, opened_with: str,
+):
+    path = tmp_path / "v.json"
+    Vault.create(path, created_with)
+    v = Vault.open(path, opened_with)
+    assert not v.needs_kdf_upgrade               # already keyed from the NFC form
+    assert v.check_master_password(created_with)
+    assert v.check_master_password(opened_with)
+
+
+def test_change_master_password_normalizes_too(tmp_path: Path):
+    path = tmp_path / "v.json"
+    v = Vault.create(path, MASTER)
+    v.change_master_password(DECOMPOSED)
+    assert not Vault.open(path, COMPOSED).needs_kdf_upgrade
+
+
+@pytest.mark.parametrize("created_with", [COMPOSED, DECOMPOSED])
+def test_old_vault_opens_with_either_spelling_and_is_rekeyed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, created_with: str,
+):
+    path = tmp_path / "v.json"
+    _vault_made_before_normalization(path, created_with, monkeypatch)
+    other = DECOMPOSED if created_with == COMPOSED else COMPOSED
+
+    v = Vault.open(path, other)
+    assert v.list_all()[0].password == "secret"
+    if created_with == DECOMPOSED:
+        # Keyed from a non-NFC form: re-key it, like an older KDF.
+        assert v.needs_normalization and v.needs_kdf_upgrade
+        v.upgrade_kdf(other)
+        assert not v.needs_normalization and not v.needs_kdf_upgrade
+    else:
+        assert not v.needs_kdf_upgrade           # NFC already: nothing to do
+
+    reopened = Vault.open(path, created_with)
+    assert not reopened.needs_kdf_upgrade
+    assert reopened.list_all()[0].password == "secret"
+
+
+def test_wrong_password_with_accents_is_still_wrong(tmp_path: Path):
+    path = tmp_path / "v.json"
+    Vault.create(path, COMPOSED)
+    with pytest.raises(WrongMasterPassword):
+        Vault.open(path, "contraseña cafe")
+    with pytest.raises(WrongMasterPassword):
+        Vault.open(path, "contrasena cafe")      # accents aren't optional
+
+
+def test_ascii_password_is_derived_only_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    path = tmp_path / "v.json"
+    Vault.create(path, MASTER)
+    calls: list[str] = []
+    real_derive = KdfParams.derive
+
+    def counting_derive(self: KdfParams, password: str, salt: bytes) -> bytes:
+        calls.append(password)
+        return real_derive(self, password, salt)
+
+    monkeypatch.setattr(KdfParams, "derive", counting_derive)
+    with pytest.raises(WrongMasterPassword):
+        Vault.open(path, "wrong")
+    assert calls == ["wrong"]                    # no extra cost without accents
+
+
+def test_failed_rekey_keeps_the_old_key_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    path = tmp_path / "v.json"
+    _vault_made_before_normalization(path, DECOMPOSED, monkeypatch)
+    v = Vault.open(path, DECOMPOSED)
+
+    def boom(*_args, **_kwargs):
+        raise OSError("simulated disk failure")
+    monkeypatch.setattr(storage.os, "replace", boom)
+    with pytest.raises(OSError):
+        v.upgrade_kdf(DECOMPOSED)
+    monkeypatch.undo()
+    assert v.needs_normalization                 # still the old key: retry next time
+    v.add(Entry(label="b", password="x"))
+    v.save()                                     # and saving with it still works
+    assert len(Vault.open(path, COMPOSED).list_all()) == 2
