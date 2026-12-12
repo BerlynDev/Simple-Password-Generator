@@ -40,7 +40,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
 from pwgen import storage
-from pwgen.importers import URL_PREFIX
+from pwgen.importers import split_url  # "URL: ..." line -> KeePass's URL field (autofill)
 from pwgen.storage import ARGON2ID, Entry, KdfParams
 
 # --- format constants (from the KDBX 4 specification) ----------------------
@@ -146,17 +146,6 @@ def _times(parent: ET.Element, created: datetime, modified: datetime) -> None:
 
 def _new_uuid() -> str:
     return base64.b64encode(uuid.uuid4().bytes).decode("ascii")
-
-
-def split_url(notes: str) -> tuple[str, str]:
-    """
-    Separate the "URL: ..." line the browser importer puts first in the
-    notes, so it lands in KeePass's own URL field (which autofill uses).
-    """
-    first, _, rest = notes.partition("\n")
-    if first.startswith(URL_PREFIX):
-        return first.removeprefix(URL_PREFIX).strip(), rest
-    return "", notes
 
 
 def _xml(entries: list[Entry], protect: "_Protector", now: datetime) -> bytes:

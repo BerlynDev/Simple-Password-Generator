@@ -30,6 +30,7 @@ from pwgen.storage import (
     KdfParams,
     NothingToChange,
     Vault,
+    VaultChanged,
     VaultError,
     WrongMasterPassword,
 )
@@ -624,3 +625,138 @@ def test_import_entries_rolls_back_if_saving_fails(
 
     assert v.list_all() == []                          # memory unchanged
     assert Vault.open(path, MASTER).list_all() == []   # file unchanged
+
+
+# --- another program changed the file (GUI open + `pg` in a terminal) ------
+
+def test_save_refuses_to_overwrite_a_vault_changed_elsewhere(tmp_path: Path):
+    path = tmp_path / "v.json"
+    Vault.create(path, MASTER)
+    gui = Vault.open(path, MASTER)          # stays open, like the GUI
+    cli = Vault.open(path, MASTER)
+    cli.add(Entry(label="from-cli", password="a"))
+    cli.save()
+
+    gui.add(Entry(label="from-gui", password="b"))
+    with pytest.raises(VaultChanged):
+        gui.save()
+
+    # The other program's entry is still on disk.
+    assert [e.label for e in Vault.open(path, MASTER).list_all()] == ["from-cli"]
+
+
+def test_change_master_elsewhere_is_not_undone(tmp_path: Path):
+    # The bug this guards against: the GUI re-encrypted the file with the
+    # OLD key on its next save, so a rotated (maybe leaked) password
+    # silently worked again.
+    path = tmp_path / "v.json"
+    Vault.create(path, "old")
+    gui = Vault.open(path, "old")
+    Vault.open(path, "old").change_master_password("new")
+
+    gui.add(Entry(label="x", password="p"))
+    with pytest.raises(VaultChanged):
+        gui.save()
+
+    Vault.open(path, "new")
+    with pytest.raises(WrongMasterPassword):
+        Vault.open(path, "old")
+
+
+def test_reload_picks_up_changes_without_the_password(tmp_path: Path):
+    path = tmp_path / "v.json"
+    Vault.create(path, MASTER)
+    gui = Vault.open(path, MASTER)
+    cli = Vault.open(path, MASTER)
+    cli.add(Entry(label="from-cli", password="a"))
+    cli.save()
+
+    assert gui.reload() is True
+    assert [e.label for e in gui.list_all()] == ["from-cli"]
+    gui.add(Entry(label="from-gui", password="b"))
+    gui.save()                              # in step again: allowed
+    labels = [e.label for e in Vault.open(path, MASTER).list_all()]
+    assert labels == ["from-cli", "from-gui"]
+
+
+def test_reload_says_no_after_a_master_password_change(tmp_path: Path):
+    path = tmp_path / "v.json"
+    Vault.create(path, "old")
+    gui = Vault.open(path, "old")
+    gui.add(Entry(label="unsaved", password="p"))
+    Vault.open(path, "old").change_master_password("new")
+
+    assert gui.reload() is False            # needs the new password
+    assert [e.label for e in gui.list_all()] == ["unsaved"]   # left alone
+
+
+def test_reload_of_a_garbage_file_raises_corrupted(tmp_path: Path):
+    path = tmp_path / "v.json"
+    v = Vault.create(path, MASTER)
+    path.write_text("not json", encoding="utf-8")
+    with pytest.raises(CorruptedVault):
+        v.reload()
+
+
+def test_save_refuses_if_the_file_was_deleted(tmp_path: Path):
+    path = tmp_path / "v.json"
+    v = Vault.create(path, MASTER)
+    path.unlink()
+    with pytest.raises(VaultChanged):
+        v.save()
+    assert not path.exists()
+
+
+def test_saving_twice_in_a_row_is_fine(tmp_path: Path):
+    # Our own writes update the fingerprint: they don't count as "changed elsewhere".
+    path = tmp_path / "v.json"
+    v = Vault.create(path, MASTER)
+    v.add(Entry(label="a", password="1"))
+    v.save()
+    v.change_master_password("other")
+    v.add(Entry(label="b", password="2"))
+    v.save()
+    assert len(Vault.open(path, "other").list_all()) == 2
+
+
+def test_changes_saves_at_the_end_of_the_block(tmp_path: Path):
+    path = tmp_path / "v.json"
+    v = Vault.create(path, MASTER)
+    with v.changes():
+        v.add(Entry(label="a", password="1"))
+    assert [e.label for e in Vault.open(path, MASTER).list_all()] == ["a"]
+
+
+def test_changes_rolls_back_when_the_save_is_refused(tmp_path: Path):
+    path = tmp_path / "v.json"
+    v = Vault.create(path, MASTER)
+    v.add(Entry(label="kept", password="1"))
+    v.save()
+    other = Vault.open(path, MASTER)
+    other.add(Entry(label="other", password="2"))
+    other.save()
+
+    with pytest.raises(VaultChanged), v.changes():
+        v.remove_at(0)
+    assert [e.label for e in v.list_all()] == ["kept"]
+
+
+def test_changes_rolls_back_edits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    v = Vault.create(tmp_path / "v.json", MASTER)
+    v.add(Entry(label="a", password="old"))
+    v.save()
+
+    def boom(*_args, **_kwargs):
+        raise OSError("simulated disk failure")
+    monkeypatch.setattr(storage.os, "replace", boom)
+    with pytest.raises(OSError), v.changes():
+        v.update_at(0, password="new")
+    monkeypatch.undo()
+    assert v.list_all()[0].password == "old"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="file modes are a POSIX thing")
+def test_vault_file_is_private_to_its_owner(tmp_path: Path):
+    path = tmp_path / "v.json"
+    Vault.create(path, MASTER)
+    assert path.stat().st_mode & 0o777 == 0o600

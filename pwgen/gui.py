@@ -39,6 +39,7 @@ from pwgen.importers import (
     describe_conflicts,
     parse_browser_csv,
     plan_import,
+    to_browser_csv,
 )
 from pwgen.keepass import export_kdbx
 from pwgen.session import (
@@ -55,6 +56,7 @@ from pwgen.storage import (
     Entry,
     NothingToChange,
     Vault,
+    VaultChanged,
     WrongMasterPassword,
 )
 from pwgen.strength import (
@@ -203,7 +205,7 @@ def _ask_and_open(root: tk.Tk, vault_path: Path, title: str, prompt: str) -> Vau
             try:
                 with busy_cursor(root):
                     vault.upgrade_kdf(pw)
-            except OSError as e:
+            except (OSError, VaultChanged) as e:
                 messagebox.showwarning(
                     "Upgrade failed",
                     f"Could not upgrade the vault's encryption:\n{e}\n\n"
@@ -529,19 +531,24 @@ class App:
             messagebox.showerror("Missing password", "Generate a password first.")
             return
         try:
-            self.vault.add(Entry(
-                label=label,
-                username=self.username_var.get(),
-                password=password,
-                notes=self.notes_var.get(),
-            ))
+            with self.vault.changes():
+                self.vault.add(Entry(
+                    label=label,
+                    username=self.username_var.get(),
+                    password=password,
+                    notes=self.notes_var.get(),
+                ))
         except DuplicateLabel as e:
             messagebox.showerror(
                 "Label already used",
                 f"{e}.\n\nPick another label, or edit the existing entry.",
             )
             return
-        self.vault.save()
+        except (OSError, VaultChanged) as e:
+            # The form keeps what was typed (and the password, which the
+            # user may already have set on the site), so Save can be retried.
+            self._save_failed(e, keep_password=True)
+            return
         # Clear the input fields so the next entry starts blank.
         self.label_var.set("")
         self.username_var.set("")
@@ -576,8 +583,12 @@ class App:
             return
         # Remove by position, not by label: labels can repeat, and the
         # user selected ONE row. vault.remove(label) would delete them all.
-        self.vault.remove_at(int(self.tree.selection()[0]))
-        self.vault.save()
+        try:
+            with self.vault.changes():
+                self.vault.remove_at(int(self.tree.selection()[0]))
+        except (OSError, VaultChanged) as e:
+            self._save_failed(e)
+            return
         self._refresh_entries()
 
     def _on_change_master(self) -> None:
@@ -627,6 +638,9 @@ class App:
         try:
             with busy_cursor(self.root):
                 self.vault.change_master_password(new)
+        except VaultChanged as e:
+            self._save_failed(e)
+            return
         except OSError as e:
             messagebox.showerror(
                 "Could not save",
@@ -689,28 +703,40 @@ class App:
         )
 
     def _on_export(self) -> None:
+        """
+        Write every entry, unencrypted, to a CSV in the browsers' format
+        (see importers.to_browser_csv), e.g. to move to another manager.
+        """
         # Plaintext export is dangerous — make the user confirm.
         if not messagebox.askyesno(
             "Export plaintext?",
-            "This writes ALL passwords UNENCRYPTED to a file on disk. "
+            "This writes ALL passwords UNENCRYPTED to a CSV file on disk. "
             "Anyone with read access to that file will see them.\n\n"
             "Continue?",
         ):
             return
         path = filedialog.asksaveasfilename(
-            defaultextension=".txt",
-            filetypes=[("Text", "*.txt"), ("CSV", "*.csv")],
-            initialfile="passwords-export.txt",
+            defaultextension=".csv",
+            filetypes=[("CSV", "*.csv")],
+            initialfile="passwords-export.csv",
         )
         if not path:
             return
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("label\tusername\tpassword\tnotes\tcreated\n")
-            f.writelines(
-                f"{e.label}\t{e.username}\t{e.password}\t{e.notes}\t{e.created_at}\n"
-                for e in self.vault.list_all()
-            )
-        messagebox.showinfo("Exported", f"Wrote {len(self.vault.list_all())} entries to:\n{path}")
+        entries = self.vault.list_all()
+        try:
+            # newline="": the csv text already has its line endings; let
+            # Windows add no "\r" of its own.
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(to_browser_csv(entries))
+        except OSError as e:
+            messagebox.showerror("Export failed", f"Couldn't write the file:\n{e}")
+            return
+        messagebox.showinfo(
+            "Exported",
+            f"Wrote {len(entries)} entries to:\n{path}\n\n"
+            "Browsers and password managers can import this CSV. Delete it "
+            "(and empty the Recycle Bin) when you're done with it.",
+        )
 
     def _on_import(self) -> None:
         """Import the passwords CSV exported by a browser or a password manager."""
@@ -761,8 +787,8 @@ class App:
             return
         try:
             self.vault.import_entries(plan.entries)  # all or nothing
-        except OSError as e:
-            messagebox.showerror("Import failed", f"Couldn't save the vault:\n{e}")
+        except (OSError, VaultChanged) as e:
+            self._save_failed(e)
             return
         self._refresh_entries()
         check = ""
@@ -780,6 +806,57 @@ class App:
         )
 
     # --- helpers ---
+
+    def _save_failed(self, error: Exception, *, keep_password: bool = False) -> None:
+        """
+        Tell the user a change wasn't saved, and get back in step with the file.
+
+        The vault in memory is already as it was before the change
+        (Vault.changes rolls it back), so it still matches the file it was
+        loaded from. Two cases:
+
+        - OSError (disk full, no permission...): the file is as before;
+          just say so.
+        - VaultChanged: another program (e.g. `pg` in a terminal) changed
+          the file. Load its version, without asking for the password if
+          the key is the same; if the master password was changed there,
+          lock so the user unlocks with the new one. `keep_password`
+          keeps the Generate box's password across that lock.
+
+        Before this, save errors weren't caught at all: with pg-gui (no
+        console) they vanished, and the user believed the change was saved.
+        """
+        if not isinstance(error, VaultChanged):
+            messagebox.showerror(
+                "Could not save", f"Couldn't write the vault:\n{error}\n\nNothing was changed.",
+            )
+            return
+        try:
+            reloaded = self.vault.reload()
+        except CorruptedVault as e:
+            messagebox.showerror(
+                "Vault changed elsewhere",
+                "Another program changed the vault file, and it can't be read now:\n"
+                f"{e}\n\nNothing was saved.",
+            )
+            return
+        if reloaded:
+            self._refresh_entries()
+            messagebox.showwarning(
+                "Vault changed elsewhere",
+                "Another program (for example `pg` in a terminal) changed the vault "
+                "since this window loaded it.\n\nThe latest version is shown now. "
+                "Your last change was NOT saved: please make it again.",
+            )
+            return
+        messagebox.showwarning(
+            "Master password changed",
+            "The master password was changed by another program. Unlock with "
+            "the new one.\n\nYour last change was NOT saved: please make it again.",
+        )
+        self.lock(
+            reason="The master password was changed elsewhere.", keep_password=keep_password,
+        )
 
     def copy_password(self, password: str) -> None:
         """Copy a password (the dialogs' Copy buttons); cleared after a while."""
@@ -876,16 +953,20 @@ class App:
         grab = self.root.grab_current()
         return grab is not None and grab not in self._dialogs
 
-    def lock(self, reason: str = "Vault locked.") -> None:
+    def lock(self, reason: str = "Vault locked.", *, keep_password: bool = False) -> None:
         """
         Hide everything, forget the decrypted vault, then ask to unlock.
 
         Nothing is lost: every change is saved to disk the moment it's
         made. Only an edit dialog that was open with unsaved changes is
         discarded.
+
+        `keep_password=True` puts the Generate box's password back after
+        unlocking instead of suggesting a new one (see _save_failed).
         """
         if self.locked:
             return
+        kept = (self.password_var.get(), self.strength_var.get()) if keep_password else None
         for win in self._dialogs:
             if win.winfo_exists():
                 win.destroy()
@@ -909,7 +990,11 @@ class App:
             return
         self._vault = vault
         self._refresh_entries()
-        self._suggest_password()
+        if kept and kept[0]:
+            self.password_var.set(kept[0])
+            self.strength_var.set(kept[1])
+        else:
+            self._suggest_password()
         self.status_var.set("Unlocked.")
         self.idle.touch()
         self.root.deiconify()
@@ -1072,20 +1157,32 @@ class EditDialog:
 
     def _on_save(self) -> None:
         try:
-            self.app.vault.update_at(
-                self.index,
-                label=self.label_var.get(),
-                username=self.username_var.get(),
-                password=self.password_var.get(),
-                notes=self.notes_var.get(),
-            )
+            with self.app.vault.changes():
+                self.app.vault.update_at(
+                    self.index,
+                    label=self.label_var.get(),
+                    username=self.username_var.get(),
+                    password=self.password_var.get(),
+                    notes=self.notes_var.get(),
+                )
         except NothingToChange:
             self.win.destroy()          # Save with no edits = just close
             return
         except (ValueError, DuplicateLabel) as e:   # empty field / label taken
             messagebox.showerror("Can't save", str(e), parent=self.win)
             return
-        self.app.vault.save()
+        except OSError as e:
+            # Keep the dialog open with the edits, so Save can be retried.
+            messagebox.showerror(
+                "Could not save", f"Couldn't write the vault:\n{e}", parent=self.win,
+            )
+            return
+        except VaultChanged as e:
+            # The vault is about to be reloaded, and `self.index` may then
+            # point at another entry: close the dialog first.
+            self.win.destroy()
+            self.app._save_failed(e)
+            return
         self.app._refresh_entries()
         # Keep the edited row selected so the user sees what changed —
         # unless the edit moved it out of the current search results.

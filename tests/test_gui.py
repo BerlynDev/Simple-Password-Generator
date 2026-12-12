@@ -13,7 +13,8 @@ from tkinter import ttk
 
 import pytest
 
-from pwgen import gui
+from pwgen import gui, storage
+from pwgen.importers import parse_browser_csv
 from pwgen.storage import Entry, Vault
 
 
@@ -369,3 +370,122 @@ def test_unlocking_brings_a_fresh_suggestion(
     app.lock()
     assert not app.locked
     assert app.password_var.get() not in ("", before)
+
+
+# --- saving when another program changed the vault (e.g. `pg` in a terminal) ---
+
+def _change_elsewhere(app: gui.App, label: str = "from-cli") -> None:
+    """Add an entry the way a second program would: its own Vault object."""
+    other = Vault.open(app.vault_path, "master-pw")
+    other.add(Entry(label=label, password="x"))
+    other.save()
+
+
+def _on_disk(app: gui.App, master: str = "master-pw") -> list[str]:
+    return sorted(e.label for e in Vault.open(app.vault_path, master).list_all())
+
+
+def test_save_after_a_change_elsewhere_reloads_and_keeps_the_form(
+    app: gui.App, dialogs: list[str],
+):
+    _change_elsewhere(app)
+    pw = app.password_var.get()
+    _save(app, "from-gui")
+
+    assert dialogs == ["Vault changed elsewhere"]
+    assert _shown(app) == ["from-cli"]          # the other program's entry, loaded
+    assert app.label_var.get() == "from-gui"    # the form is kept...
+    assert app.password_var.get() == pw         # ...password included
+    app._on_save_entry()                        # so Save simply works now
+    assert _on_disk(app) == ["from-cli", "from-gui"]
+
+
+def test_save_after_master_changed_elsewhere_asks_to_unlock(
+    app: gui.App, dialogs: list[str], monkeypatch: pytest.MonkeyPatch,
+):
+    Vault.open(app.vault_path, "master-pw").change_master_password("new-master")
+    monkeypatch.setattr(
+        gui, "_ask_and_open", lambda *_a: Vault.open(app.vault_path, "new-master"),
+    )
+    pw = app.password_var.get()
+    _save(app, "netflix")
+
+    assert dialogs == ["Master password changed"]
+    assert not app.locked                       # unlocked again with the new one
+    assert app.password_var.get() == pw         # kept across the lock
+    app._on_save_entry()
+    assert _on_disk(app, "new-master") == ["netflix"]
+
+
+def test_disk_error_on_save_is_shown_and_nothing_changes(
+    app: gui.App, dialogs: list[str], monkeypatch: pytest.MonkeyPatch,
+):
+    def boom(*_a, **_k):
+        raise OSError("disk full")
+    monkeypatch.setattr(storage.os, "replace", boom)
+    _save(app, "netflix")
+
+    assert dialogs == ["Could not save"]
+    assert app.vault.list_all() == []           # memory agrees with the file
+    assert app.label_var.get() == "netflix"     # nothing typed is lost
+
+
+def test_remove_after_a_change_elsewhere_removes_nothing(
+    app: gui.App, dialogs: list[str], monkeypatch: pytest.MonkeyPatch,
+):
+    _save(app, "a")
+    _change_elsewhere(app, "b")
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *_a, **_k: True)
+    app.tree.selection_set("0")
+    app._on_remove()
+
+    assert dialogs == ["Vault changed elsewhere"]
+    assert sorted(_shown(app)) == ["a", "b"]
+    assert _on_disk(app) == ["a", "b"]
+
+
+def test_edit_after_a_change_elsewhere_closes_the_dialog(
+    app: gui.App, dialogs: list[str],
+):
+    _save(app, "a")
+    _change_elsewhere(app, "b")
+    dialog = gui.EditDialog(app, 0, app.vault.list_all()[0])
+    dialog.password_var.set("new-pw")
+    dialog._on_save()
+
+    assert not dialog.win.winfo_exists()        # its row number may be stale now
+    assert dialogs == ["Vault changed elsewhere"]
+    assert all(e.password != "new-pw" for e in Vault.open(app.vault_path, "master-pw")
+               .list_all())
+
+
+# --- plaintext export -----------------------------------------------------------
+
+def test_export_writes_a_csv_that_reads_back(
+    app: gui.App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    with app.vault.changes():
+        app.vault.add(Entry(label="github.com", username="me", password="p,w",
+                            notes="URL: https://github.com/\nwork account\nsince 2020"))
+    out = tmp_path / "export.csv"
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *_a, **_k: True)
+    monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **_k: str(out))
+    app._on_export()
+
+    text = out.read_bytes().decode("utf-8")
+    assert "\r" not in text                     # newline="": no doubled \r on Windows
+    assert len(text.splitlines()) == 3          # header + one entry, its note quoted
+    logins = parse_browser_csv(text)
+    assert [(x.name, x.url, x.password, x.note) for x in logins] == [
+        ("github.com", "https://github.com/", "p,w", "work account\nsince 2020"),
+    ]
+
+
+def test_export_to_an_unwritable_path_says_so(
+    app: gui.App, dialogs: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *_a, **_k: True)
+    # A folder, not a file: open() fails.
+    monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **_k: str(tmp_path))
+    app._on_export()
+    assert dialogs == ["Export failed"]

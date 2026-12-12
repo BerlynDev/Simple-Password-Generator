@@ -12,8 +12,13 @@ matter. Each field accepts the names the common exports use:
     Bitwarden                            ...,name,notes,...,login_uri,login_username,
                                          login_password,...
 
-This module only turns a CSV into vault entries; it never touches the disk
-or the vault, so the CLI and the GUI share it and it's easy to test.
+It also does the reverse, to_browser_csv(): entries to a CSV in the
+Chromium format above, which browsers, password managers and this app's
+own import all read.
+
+This module only converts between CSV text and vault entries; it never
+touches the disk or the vault, so the CLI and the GUI share it and it's
+easy to test.
 """
 
 import csv
@@ -209,6 +214,45 @@ def plan_import(logins: list[BrowserLogin], existing: list[Entry]) -> ImportPlan
         used.add(label_key(label))
 
     return ImportPlan(entries=entries, duplicates=duplicates, conflicts=conflicts)
+
+
+def split_url(notes: str) -> tuple[str, str]:
+    """
+    Separate the "URL: ..." line the browser importer puts first in the
+    notes from the rest. Returns (url, other notes); url is "" if the
+    first line isn't a URL line.
+    """
+    first, _, rest = notes.partition("\n")
+    if first.startswith(URL_PREFIX):
+        return first.removeprefix(URL_PREFIX).strip(), rest
+    return "", notes
+
+
+# Chromium's export columns (Brave, Chrome, Edge...). Firefox, Bitwarden,
+# KeePassXC and this app's own import read them too.
+EXPORT_COLUMNS = ("name", "url", "username", "password", "note")
+
+
+def to_browser_csv(entries: list[Entry]) -> str:
+    """
+    All entries as CSV text with the columns in EXPORT_COLUMNS, URL in
+    its own column (taken from the "URL: ..." notes line).
+
+    The csv module quotes any cell containing a comma, a quote or a line
+    break, so multi-line notes stay in one cell. (Writing the cells joined
+    by tabs, as the GUI once did, split every imported entry with a note
+    across two rows.)
+
+    Importing the result into the same vault adds nothing: every row is
+    recognised as already there.
+    """
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(EXPORT_COLUMNS)
+    for e in entries:
+        url, note = split_url(e.notes)
+        writer.writerow((e.label, url, e.username, e.password, note))
+    return out.getvalue()
 
 
 def describe_conflicts(conflicts: list[PasswordConflict], limit: int = 10) -> list[str]:

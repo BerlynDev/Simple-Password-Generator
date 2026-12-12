@@ -21,13 +21,22 @@ The `ciphertext` decrypts to a JSON blob:
 
 Master password is never stored. If lost, the vault is unrecoverable —
 that is the correct behavior, not a bug.
+
+Several programs may have the same vault open (the GUI, and `pg` in a
+terminal). Each one remembers a fingerprint of the file as it read or
+wrote it, and save() refuses to overwrite a file someone else has changed
+since (VaultChanged). See Vault.save.
 """
 
 import base64
+import hashlib
 import hmac
 import json
 import os
 import secrets
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -62,6 +71,22 @@ class WrongMasterPassword(VaultError):
 
 class CorruptedVault(VaultError):
     """The vault file isn't structured the way we expect."""
+
+
+class VaultChanged(VaultError):
+    """
+    The vault file was changed by another program since we read it, so
+    saving would overwrite (and lose) that program's changes.
+
+    Nothing was written. Reload the vault (Vault.reload, or unlock it
+    again) and redo the change.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "the vault file was changed by another program since it was opened; "
+            "nothing was saved"
+        )
 
 
 class NothingToChange(ValueError):
@@ -256,6 +281,10 @@ class Vault:
         # impossible to open.
         self._kdf = kdf
         self._entries = entries
+        # SHA-256 of the file as we last read or wrote it; None = "there
+        # should be no file yet" (a vault being created). save() compares
+        # it with the file on disk to notice changes made by others.
+        self._fingerprint: bytes | None = None
 
     # --- factory methods ---
 
@@ -276,39 +305,40 @@ class Vault:
     @classmethod
     def open(cls, path: Path, master_password: str) -> "Vault":
         """Load and decrypt an existing vault."""
-        try:
-            envelope = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as e:
-            raise CorruptedVault(f"cannot read vault file: {e}") from e
-
-        # Validate envelope structure. If any field is missing, the file
-        # was tampered with or written by a different version.
-        try:
-            if envelope["version"] != VAULT_VERSION:
-                raise CorruptedVault(f"unsupported vault version: {envelope['version']}")
-            kdf = KdfParams.from_envelope(envelope)
-            salt = base64.b64decode(envelope["salt"])
-            ciphertext = envelope["ciphertext"].encode("ascii")
-        except (KeyError, TypeError, ValueError) as e:
-            raise CorruptedVault(f"malformed vault envelope: {e}") from e
-
+        raw, kdf, salt, ciphertext = _read_envelope(path)
         key = kdf.derive(master_password, salt)
+        entries = _decrypt_entries(key, ciphertext)
+        vault = cls(path=path, key=key, salt=salt, kdf=kdf, entries=entries)
+        vault._fingerprint = hashlib.sha256(raw).digest()
+        return vault
 
+    def reload(self) -> bool:
+        """
+        Read the vault file again, e.g. after save() raised VaultChanged.
+
+        Works without the master password as long as the file is still
+        encrypted with the key we hold (same salt and KDF settings), which
+        is the case when another program only added, edited or removed
+        entries. Unsaved changes in memory are dropped.
+
+        Returns:
+            True if the entries were reloaded. False if the file now has
+            another key (the master password was changed elsewhere): the
+            vault must be opened again with the new password.
+
+        Raises:
+            CorruptedVault: the file can't be read or isn't a vault.
+        """
+        raw, kdf, salt, ciphertext = _read_envelope(self._path)
+        if kdf != self._kdf or not hmac.compare_digest(salt, self._salt):
+            return False
         try:
-            plaintext = Fernet(key).decrypt(ciphertext)
-        except InvalidToken as e:
-            # Fernet returns InvalidToken for both wrong-key AND tampered-ciphertext.
-            # We can't distinguish the two — that's by design (revealing which one
-            # would leak information to an attacker).
-            raise WrongMasterPassword("wrong master password or corrupted vault") from e
-
-        try:
-            data = json.loads(plaintext)
-            entries = [Entry(**row) for row in data["entries"]]
-        except (json.JSONDecodeError, KeyError, TypeError) as e:
-            raise CorruptedVault(f"decrypted blob is malformed: {e}") from e
-
-        return cls(path=path, key=key, salt=salt, kdf=kdf, entries=entries)
+            entries = _decrypt_entries(self._key, ciphertext)
+        except WrongMasterPassword:
+            return False
+        self._entries = entries
+        self._fingerprint = hashlib.sha256(raw).digest()
+        return True
 
     # --- mutation ---
 
@@ -346,10 +376,29 @@ class Vault:
             ValueError / DuplicateLabel: as add(), for the first bad entry.
             OSError: if the vault can't be written.
         """
-        before = list(self._entries)
-        try:
+        with self.changes():
             for entry in entries:
                 self.add(entry)
+
+    @contextmanager
+    def changes(self) -> Iterator[None]:
+        """
+        Make some changes and save them, all or nothing:
+
+            with vault.changes():
+                vault.remove_at(3)
+
+        Saves when the block ends. If the block raises, or saving fails
+        (disk full, VaultChanged), the entries in memory go back to what
+        they were, so memory never disagrees with the file on disk.
+
+        A shallow copy is enough to undo: the methods replace Entry
+        objects (update_at uses dataclasses.replace) instead of mutating
+        them.
+        """
+        before = list(self._entries)
+        try:
+            yield
             self.save()
         except BaseException:
             self._entries = before
@@ -551,7 +600,24 @@ class Vault:
         Atomic write: write to a temp file, then rename. If the program
         crashes mid-write, the original vault is still intact. A naive
         `path.write_text(...)` would leave a half-written file on crash.
+
+        Refuses to overwrite the file if another program changed it since
+        we read it (e.g. `pg add` in a terminal while the GUI is open).
+        Without this check, our save would silently drop their entry, or
+        even put back an old master password after `pg change-master`.
+
+        The check and the write are two steps, so a write by someone else
+        in the few milliseconds between them would still be lost. Closing
+        that gap needs an OS file lock; for one person running a couple
+        of programs, the check catches the realistic cases.
+
+        Raises:
+            VaultChanged: the file changed on disk; nothing was written.
+            OSError: the file couldn't be written.
         """
+        if _fingerprint_of(self._path) != self._fingerprint:
+            raise VaultChanged()
+
         plaintext = json.dumps(
             {"entries": [asdict(e) for e in self._entries]},
             ensure_ascii=False,
@@ -566,8 +632,72 @@ class Vault:
             "ciphertext": ciphertext.decode("ascii"),
         }
 
-        write_atomically(self._path, json.dumps(envelope, indent=2).encode("utf-8"))
+        data = json.dumps(envelope, indent=2).encode("utf-8")
+        write_atomically(self._path, data)
+        self._fingerprint = hashlib.sha256(data).digest()
 
+
+# --- reading the file -------------------------------------------------------
+
+def _fingerprint_of(path: Path) -> bytes | None:
+    """SHA-256 of the file's bytes, or None if there's no file."""
+    try:
+        return hashlib.sha256(path.read_bytes()).digest()
+    except FileNotFoundError:
+        return None
+
+
+def _read_envelope(path: Path) -> tuple[bytes, KdfParams, bytes, bytes]:
+    """
+    Read and validate a vault file's envelope (everything but the
+    decryption). Returns (raw file bytes, KDF settings, salt, ciphertext).
+
+    Raises:
+        CorruptedVault: the file can't be read, or isn't a vault.
+    """
+    try:
+        raw = path.read_bytes()
+        envelope = json.loads(raw.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise CorruptedVault(f"cannot read vault file: {e}") from e
+
+    # Validate envelope structure. If any field is missing, the file
+    # was tampered with or written by a different version.
+    try:
+        if envelope["version"] != VAULT_VERSION:
+            raise CorruptedVault(f"unsupported vault version: {envelope['version']}")
+        kdf = KdfParams.from_envelope(envelope)
+        salt = base64.b64decode(envelope["salt"])
+        ciphertext = envelope["ciphertext"].encode("ascii")
+    except (KeyError, TypeError, ValueError) as e:
+        raise CorruptedVault(f"malformed vault envelope: {e}") from e
+    return raw, kdf, salt, ciphertext
+
+
+def _decrypt_entries(key: bytes, ciphertext: bytes) -> list[Entry]:
+    """
+    Decrypt the ciphertext and build the entries.
+
+    Raises:
+        WrongMasterPassword: the key doesn't decrypt it.
+        CorruptedVault: it decrypts, but not to the expected JSON.
+    """
+    try:
+        plaintext = Fernet(key).decrypt(ciphertext)
+    except InvalidToken as e:
+        # Fernet returns InvalidToken for both wrong-key AND tampered-ciphertext.
+        # We can't distinguish the two — that's by design (revealing which one
+        # would leak information to an attacker).
+        raise WrongMasterPassword("wrong master password or corrupted vault") from e
+
+    try:
+        data = json.loads(plaintext)
+        return [Entry(**row) for row in data["entries"]]
+    except (json.JSONDecodeError, KeyError, TypeError) as e:
+        raise CorruptedVault(f"decrypted blob is malformed: {e}") from e
+
+
+# --- writing the file -------------------------------------------------------
 
 def write_atomically(path: Path, data: bytes) -> None:
     """
@@ -577,10 +707,14 @@ def write_atomically(path: Path, data: bytes) -> None:
     then rename it over the target. If the program crashes or the power
     goes mid-write, the old file is still intact. A naive
     `path.write_bytes(...)` would leave a truncated file instead.
+
+    The temp file gets a unique name (mkstemp), so two programs saving at
+    the same moment can't write into the same temp file and mix their data.
     """
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    tmp = Path(tmp_name)
     try:
-        with open(tmp, "wb") as f:
+        with open(fd, "wb") as f:
             f.write(data)
             f.flush()
             # flush() only hands the data to the OS; fsync() forces it

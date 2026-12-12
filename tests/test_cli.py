@@ -991,3 +991,33 @@ def test_list_rejects_unknown_sort(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr("getpass.getpass", _must_not_prompt)
     with pytest.raises(SystemExit):
         main(["--vault", str(tmp_path / "v.json"), "list", "--sort", "password"])
+
+
+# --- another program changed the vault while the command ran -----------------
+
+def test_edit_refuses_to_overwrite_a_change_made_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    v = Vault.create(vault, "m")
+    v.add(Entry(label="github", password="old"))
+    v.save()
+
+    # Someone else (e.g. the GUI) saves while `pg edit` waits for the
+    # typed password: simulate it from inside the second prompt.
+    answers = iter(["m", "new-pw"])
+
+    def fake_getpass(prompt: str = "") -> str:
+        if prompt == "Confirm: ":
+            other = Vault.open(vault, "m")
+            other.add(Entry(label="from-gui", password="x"))
+            other.save()
+            return "new-pw"
+        return next(answers)
+    monkeypatch.setattr("getpass.getpass", fake_getpass)
+
+    with pytest.raises(SystemExit, match="changed by another program"):
+        main(["--vault", str(vault), "edit", "github", "--password"])
+
+    on_disk = {e.label: e.password for e in Vault.open(vault, "m").list_all()}
+    assert on_disk == {"github": "old", "from-gui": "x"}
