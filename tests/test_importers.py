@@ -3,6 +3,9 @@ Tests for pwgen.importers: reading browser password exports and turning
 them into vault entries.
 """
 
+import csv
+import io
+
 import pytest
 
 from pwgen.importers import (
@@ -13,6 +16,8 @@ from pwgen.importers import (
     parse_browser_csv,
     plan_import,
     site_label,
+    split_url,
+    to_browser_csv,
 )
 from pwgen.storage import Entry
 
@@ -305,3 +310,51 @@ def test_plan_does_not_modify_existing_list():
     existing = [Entry(label="x", password="y")]
     plan_import([_login()], existing)
     assert [e.label for e in existing] == ["x"]
+
+
+# --- export: to_browser_csv ---------------------------------------------------
+
+EXPORTED = [
+    # Imported from a browser: URL line plus a note on the next line.
+    Entry(label="github.com", username="me", password="gh,pw\"1",
+          notes="URL: https://github.com/login\nwork account"),
+    # Typed by hand: no URL, a two-line note, a tab in the password.
+    Entry(label="wifi", username="", password="a\tb", notes="line 1\nline 2"),
+]
+
+
+def test_export_keeps_each_entry_in_one_row():
+    rows = list(csv.reader(io.StringIO(to_browser_csv(EXPORTED))))
+    assert rows == [
+        ["name", "url", "username", "password", "note"],
+        ["github.com", "https://github.com/login", "me", 'gh,pw"1', "work account"],
+        ["wifi", "", "", "a\tb", "line 1\nline 2"],
+    ]
+
+
+def test_export_reads_back_with_our_import():
+    logins = parse_browser_csv(to_browser_csv(EXPORTED))
+    assert [(x.name, x.url, x.username, x.password, x.note) for x in logins] == [
+        ("github.com", "https://github.com/login", "me", 'gh,pw"1', "work account"),
+        ("wifi", "", "", "a\tb", "line 1\nline 2"),
+    ]
+
+
+def test_importing_an_export_into_the_same_vault_adds_nothing():
+    plan = plan_import(parse_browser_csv(to_browser_csv(EXPORTED)), EXPORTED)
+    assert plan.entries == []
+    assert plan.duplicates == 2
+
+
+def test_export_of_an_empty_vault_is_just_the_header():
+    assert to_browser_csv([]) == "name,url,username,password,note\n"
+
+
+@pytest.mark.parametrize(("notes", "expected"), [
+    ("URL: https://a.com\nnote", ("https://a.com", "note")),
+    ("URL: https://a.com", ("https://a.com", "")),
+    ("just a note", ("", "just a note")),
+    ("note\nURL: https://a.com", ("", "note\nURL: https://a.com")),  # only the first line
+])
+def test_split_url(notes: str, expected: tuple[str, str]):
+    assert split_url(notes) == expected

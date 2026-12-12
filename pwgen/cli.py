@@ -35,6 +35,7 @@ from pwgen.storage import (
     CorruptedVault,
     Entry,
     Vault,
+    VaultChanged,
     VaultError,
     WrongMasterPassword,
 )
@@ -237,7 +238,7 @@ def _upgrade_kdf_if_needed(v: Vault, master: str) -> None:
     old = v.kdf.name
     try:
         v.upgrade_kdf(master)
-    except OSError as e:
+    except (OSError, VaultChanged) as e:
         print(f"warning: could not upgrade the vault's encryption: {e}", file=sys.stderr)
         return
     print(f"Upgraded vault key derivation: {old} -> {v.kdf.name}.", file=sys.stderr)

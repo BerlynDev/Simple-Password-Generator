@@ -73,8 +73,15 @@ no server — your vault is one file on your machine.
 - **Export to KeePass (.kdbx)**, to use your passwords on Android with
   KeePassDX (or with KeePassXC, KeePass, Strongbox…). The file is
   encrypted with its own password and Argon2id.
-- **Plaintext export** for migration to another tool, with an explicit
-  warning before writing.
+- **Plaintext export** (Export… in the GUI) for migration to another
+  tool, with an explicit warning before writing. It's a CSV in the
+  browsers' format (`name,url,username,password,note`), so browsers,
+  password managers and this app's own import can read it.
+- **Safe with the GUI and `pg` open at once**: if another program saved
+  the vault since this one read it, saving is refused instead of
+  overwriting its changes. The GUI then loads the latest version (or,
+  if the master password was changed elsewhere, asks for the new one)
+  and asks you to redo your last change.
 
 ## Threat model — read this before trusting it
 
@@ -370,7 +377,8 @@ pwgen/
 ├── wordlist.py     The EFF Large Wordlist (7776 words), for passphrases.
 ├── strength.py     Entropy estimation in bits.
 ├── storage.py      Encrypted vault (Fernet + Argon2id; reads legacy PBKDF2).
-├── importers.py    Reads browser password exports (Brave, Chrome, Edge, Firefox).
+├── importers.py    Reads browser password exports (Brave, Chrome, Edge, Firefox...)
+│                   and writes the plaintext CSV export in the same format.
 ├── keepass.py      Writes KeePass (.kdbx 4) files, e.g. for KeePassDX on Android.
 ├── cli.py          argparse subcommands.
 ├── session.py      GUI logic without Tk: search filter, sorting, site
