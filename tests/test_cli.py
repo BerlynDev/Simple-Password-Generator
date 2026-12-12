@@ -315,7 +315,10 @@ def test_edit_rename(
     monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
     main(["--vault", str(vault), "edit", "github", "--new-label", "github-work"])
 
-    assert "label   : github-work" in _get(vault, "github", monkeypatch, capsys)
+    assert "label   : github-work" in _get(vault, "github-work", monkeypatch, capsys)
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    with pytest.raises(SystemExit):                       # the old label is gone
+        main(["--vault", str(vault), "get", "github"])
 
 
 def test_edit_password_prompts_twice(
@@ -462,12 +465,145 @@ def test_import_csv_twice_keeps_labels_unique(
     monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
     main(["--vault", str(vault), "init"])
 
-    for _ in range(2):
+    other = tmp_path / "Other.csv"
+    other.write_text("three\nfour\n", encoding="utf-8")
+    for path in (csv, other):
         monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
-        main(["--vault", str(vault), "import-csv", str(csv)])
+        main(["--vault", str(vault), "import-csv", str(path)])
 
     labels = [e.label for e in Vault.open(vault, "m").list_all()]
     assert labels == ["imported-1", "imported-2", "imported-3", "imported-4"]
+
+
+def test_import_csv_twice_adds_nothing_the_second_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    csv = tmp_path / "SavedPws.csv"
+    csv.write_text("one\ntwo\none\n", encoding="utf-8")      # "one" twice in the file
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
+    main(["--vault", str(vault), "init"])
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "import-csv", str(csv)])
+    assert "Imported 2 password(s)." in capsys.readouterr().err
+
+    before = vault.read_bytes()
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "import-csv", str(csv)])
+    err = capsys.readouterr().err
+    assert "Imported 0 password(s). Skipped 2 already in the vault." in err
+    assert vault.read_bytes() == before                    # nothing to save: not rewritten
+    assert len(Vault.open(vault, "m").list_all()) == 2
+
+
+def test_import_csv_skips_passwords_stored_under_other_labels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    Vault.create(vault, "m")
+    v = Vault.open(vault, "m")
+    v.add(Entry(label="github", password="two"))
+    v.save()
+    csv = tmp_path / "SavedPws.csv"
+    csv.write_text("one\ntwo\n", encoding="utf-8")
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "import-csv", str(csv)])
+    passwords = sorted(e.password for e in Vault.open(vault, "m").list_all())
+    assert passwords == ["one", "two"]
+
+
+def test_import_csv_notes_name_the_file_not_its_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    folder = tmp_path / "private folder"
+    folder.mkdir()
+    csv = folder / "SavedPws.csv"
+    csv.write_text("one\n", encoding="utf-8")
+    Vault.create(vault, "m")
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "import-csv", str(csv)])
+    (entry,) = Vault.open(vault, "m").list_all()
+    assert entry.notes == "imported from SavedPws.csv"
+
+
+# --- get: exact label by default, --search for part of it -------------------
+
+def _vault_with(vault: Path, *labels: str) -> None:
+    """A vault (master "m") with one entry per label; password = "pw-" + label."""
+    v = Vault.create(vault, "m")
+    for label in labels:
+        v.add(Entry(label=label, password=f"pw-{label}"))
+    v.save()
+
+
+def test_get_shows_only_the_entry_with_that_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    _vault_with(vault, "github", "github-work", "gitlab")
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "get", "GitHub"])          # case doesn't matter
+    out = capsys.readouterr().out
+    assert "password: pw-github\n" in out
+    assert "pw-github-work" not in out and "pw-gitlab" not in out
+
+
+def test_get_with_part_of_a_label_names_matches_without_passwords(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    _vault_with(vault, "github", "gitlab", "bank")
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(vault), "get", "git"])
+    message = str(exc.value.code)
+    assert "no entry is labelled 'git'" in message
+    assert "github, gitlab" in message and "--search" in message
+    assert "pw-" not in message + capsys.readouterr().out   # no password shown
+
+
+def test_get_suggestions_are_capped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    _vault_with(vault, *(f"site{i:02}" for i in range(13)))
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(vault), "get", "site"])
+    message = str(exc.value.code)
+    assert "site09" in message and "site10" not in message
+    assert "and 3 more" in message
+
+
+def test_get_with_nothing_similar_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    vault = tmp_path / "v.json"
+    _vault_with(vault, "github")
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(vault), "get", "bank"])
+    assert str(exc.value.code) == "no entry is labelled 'bank'"
+
+
+def test_get_search_shows_every_label_containing_the_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    _vault_with(vault, "github", "gitlab", "bank")
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    main(["--vault", str(vault), "get", "--search", "GIT"])
+    out = capsys.readouterr().out
+    assert "pw-github" in out and "pw-gitlab" in out and "pw-bank" not in out
+
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m"))
+    with pytest.raises(SystemExit) as exc:
+        main(["--vault", str(vault), "get", "--search", "zzz"])
+    assert "no entries match 'zzz'" in str(exc.value.code)
 
 
 def test_edit_with_same_value_is_a_clean_error(

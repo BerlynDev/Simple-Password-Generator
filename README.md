@@ -254,13 +254,13 @@ runs it with no arguments — it can't pass the `gui` subcommand to
 | `change-master`   | Change the master password. Asks for the current one, then the new one twice. The old password stops working; there is no backup copy |
 | `add <label>`     | Generate a password and store it under `<label>`. Add `--password` to type your own instead (hidden prompt) |
 | `list`            | Show all entries (passwords are NOT printed), A to Z by label; the last column is the site. `--sort site\|username\|length\|created` and `--reverse` change the order |
-| `get <text>`      | Show the password for every entry whose label contains `<text>` |
+| `get <label>`     | Show the password of the entry with that label (case-insensitive). With part of a label it names the matching labels instead; `--search` shows the password of every entry whose label contains the text |
 | `edit <label>`    | Change an entry. Only the flags you pass change: `--new-label`, `--username`, `--notes`, and either `--password` (hidden prompt) or `--generate` |
 | `remove <label>`  | Delete the entry with that label                          |
 | `gen`             | Generate a password, do not save                          |
 | `import-browser <f>` | Import the passwords CSV exported by a browser or password manager (see [Moving from a browser](#moving-from-a-browsers-password-manager)) |
 | `export-keepass <f>` | Export every entry to a KeePass `.kdbx` file. Asks for a password for the file. `--force` overwrites an existing file (see [Using it on Android](#using-it-on-android)) |
-| `import-csv <f>`  | Import the legacy `SavedPws.csv` format (one pw per line) |
+| `import-csv <f>`  | Import the legacy `SavedPws.csv` format (one pw per line). Passwords already in the vault are skipped, so importing twice adds nothing |
 | `gui`             | Launch the Tkinter window                                 |
 
 `add`, `gen` and `edit --generate` share the generation options:

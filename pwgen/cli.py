@@ -338,12 +338,28 @@ def cmd_list(args: argparse.Namespace) -> None:
         print(f"{e.label}\t{e.username}\tlen={e.length}\t{e.created_at}\t{site_of(e)}")
 
 
+# How many similar labels `pg get` suggests when nothing has the exact label.
+MAX_SUGGESTIONS = 10
+
+
 def cmd_get(args: argparse.Namespace) -> None:
-    """Show entries matching `label` by substring (case-insensitive)."""
+    """
+    Show the entry with the given label (case-insensitive, whole label).
+    With --search, show every entry whose label contains the text.
+
+    Exact by default because this prints passwords: `pg get a` used to
+    show the password of every entry with an "a" in its label.
+    """
     v = _open_vault(args)
-    matches = v.find(args.label)
-    if not matches:
-        raise SystemExit(f"no entries match '{args.label}'")
+    if args.search:
+        matches = v.find(args.label)
+        if not matches:
+            raise SystemExit(f"no entries match '{args.label}'")
+    else:
+        entries = v.list_all()
+        matches = [entries[i] for i in v.indexes_of(args.label)]
+        if not matches:
+            raise SystemExit(_no_such_label(args.label, v.find(args.label)))
     for e in matches:
         print(f"label   : {e.label}")
         print(f"username: {e.username}")
@@ -354,6 +370,21 @@ def cmd_get(args: argparse.Namespace) -> None:
         if e.updated_at:
             print(f"updated : {e.updated_at}")
         print()
+
+
+def _no_such_label(label: str, similar: list[Entry]) -> str:
+    """The error for `pg get` with no exact match, naming similar labels."""
+    message = f"no entry is labelled '{label}'"
+    if not similar:
+        return message
+    names = sorted((e.label for e in similar), key=str.casefold)
+    shown = ", ".join(names[:MAX_SUGGESTIONS])
+    if len(names) > MAX_SUGGESTIONS:
+        shown += f" and {len(names) - MAX_SUGGESTIONS} more"
+    return (
+        f"{message}. Labels containing it: {shown}\n"
+        f"Use the full label, or `pg get --search {label}` to show them all."
+    )
 
 
 def cmd_edit(args: argparse.Namespace) -> None:
@@ -447,6 +478,11 @@ def cmd_import_csv(args: argparse.Namespace) -> None:
     """
     Import passwords from the legacy SavedPws.csv format
     (one password per line, no metadata).
+
+    Passwords already in the vault (from an earlier import, or under any
+    other label) are skipped, so importing the same file twice adds
+    nothing. Only the file's name goes in the notes, not its full path,
+    which would reveal your folders (and often your user name).
     """
     # Read the file BEFORE asking for the master password, so a typo in the
     # path fails immediately instead of after a slow unlock.
@@ -457,22 +493,28 @@ def cmd_import_csv(args: argparse.Namespace) -> None:
     except UnicodeDecodeError:
         raise SystemExit(f"error: {args.csv} is not a UTF-8 text file") from None
 
-    passwords = [line.strip() for line in lines if line.strip()]
+    # dict.fromkeys: drop repeated lines, keep the file's order.
+    passwords = list(dict.fromkeys(line.strip() for line in lines if line.strip()))
     v = _open_vault(args)
+    stored = {e.password for e in v.list_all()}
+    new = [p for p in passwords if p not in stored]
     # Labels must be unique, so continue numbering after any existing
-    # imported-N (e.g. when the same kind of file is imported twice).
+    # imported-N (e.g. from another file imported before).
     n = 1
-    for password in passwords:
+    for password in new:
         while v.has_label(f"imported-{n}"):
             n += 1
         v.add(Entry(
             label=f"imported-{n}",
             password=password,
-            notes=f"imported from {args.csv}",
+            notes=f"imported from {args.csv.name}",
         ))
-    n = len(passwords)
-    v.save()
-    print(f"Imported {n} password(s).", file=sys.stderr)
+    if new:
+        v.save()
+    message = f"Imported {len(new)} password(s)."
+    if len(new) < len(passwords):
+        message += f" Skipped {len(passwords) - len(new)} already in the vault."
+    print(message, file=sys.stderr)
 
 
 def cmd_import_browser(args: argparse.Namespace) -> None:
@@ -640,8 +682,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_list)
 
     # get
-    s = sub.add_parser("get", help="Show entries matching <label> (substring search)")
-    s.add_argument("label")
+    s = sub.add_parser(
+        "get", help="Show the entry with the given label (case-insensitive)",
+    )
+    s.add_argument("label", help="The whole label, or part of it with --search")
+    s.add_argument(
+        "--search", action="store_true",
+        help="Show every entry whose label contains <label>",
+    )
     s.set_defaults(func=cmd_get)
 
     # remove
