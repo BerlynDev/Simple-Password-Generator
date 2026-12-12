@@ -459,6 +459,76 @@ def test_edit_after_a_change_elsewhere_closes_the_dialog(
                .list_all())
 
 
+# --- weak master passwords ----------------------------------------------------------
+
+def _answers(monkeypatch: pytest.MonkeyPatch, *typed: str | None) -> None:
+    """Make simpledialog.askstring return these, in order (None = Cancel)."""
+    queue = list(typed)
+    monkeypatch.setattr(gui.simpledialog, "askstring", lambda *_a, **_k: queue.pop(0))
+
+
+def test_new_vault_warns_about_a_weak_master_and_asks_again(
+    root: tk.Tk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    questions: list[str] = []
+
+    def askyesno(title: str, message: str, **_k: object) -> bool:
+        questions.append(message)
+        return title == "Create vault"          # yes to create, no to the weak one
+    monkeypatch.setattr(gui.messagebox, "askyesno", askyesno)
+    strong = "cradle-unwound-geology-stoic-reptile-clammy"
+    _answers(monkeypatch, "Password1!", "Password1!", strong, strong)
+
+    path = tmp_path / "vault.json"
+    vault = gui._unlock_or_create(root, path)
+
+    assert "common password with small changes" in questions[1]
+    assert vault.check_master_password(strong)  # the second, strong one was used
+
+
+def test_new_vault_keeps_a_weak_master_if_the_user_insists(
+    root: tk.Tk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *_a, **_k: True)
+    _answers(monkeypatch, "Password1!", "Password1!")
+    vault = gui._unlock_or_create(root, tmp_path / "vault.json")
+    assert vault.check_master_password("Password1!")
+
+
+def test_new_vault_mismatch_asks_again_instead_of_quitting(
+    root: tk.Tk, tmp_path: Path, dialogs: list[str], monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *_a, **_k: True)
+    strong = "four random words together"
+    _answers(monkeypatch, strong, "typo", strong, strong)
+    vault = gui._unlock_or_create(root, tmp_path / "vault.json")
+    assert dialogs == ["Mismatch"]
+    assert vault.check_master_password(strong)
+
+
+def test_new_vault_cancel_quits(
+    root: tk.Tk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *_a, **_k: True)
+    _answers(monkeypatch, None)
+    with pytest.raises(SystemExit):
+        gui._unlock_or_create(root, tmp_path / "vault.json")
+    assert not (tmp_path / "vault.json").exists()
+
+
+def test_change_master_says_why_the_new_one_is_weak(
+    app: gui.App, monkeypatch: pytest.MonkeyPatch,
+):
+    questions: list[str] = []
+    monkeypatch.setattr(gui.messagebox, "askyesno",
+                        lambda _t, message, **_k: questions.append(message) or False)
+    _answers(monkeypatch, "master-pw", "Qwertyuiopasdf", "Qwertyuiopasdf")
+    app._on_change_master()
+
+    assert "keyboard or alphabet sequence" in questions[0]
+    assert app.vault.check_master_password("master-pw")    # "No": nothing changed
+
+
 # --- plaintext export -----------------------------------------------------------
 
 def test_export_writes_a_csv_that_reads_back(

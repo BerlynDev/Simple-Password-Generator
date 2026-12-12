@@ -63,7 +63,7 @@ from pwgen.strength import (
     classify,
     entropy_for_generated,
     entropy_for_passphrase,
-    looks_weak,
+    weakness,
 )
 
 # Same charset names as the CLI, for consistency.
@@ -154,21 +154,10 @@ def _unlock_or_create(root: tk.Tk, vault_path: Path) -> Vault:
             f"No vault found at {vault_path}.\nCreate a new one?",
         ):
             raise SystemExit
-        pw1 = simpledialog.askstring(
-            "New master password",
-            "Choose a master password.\n"
-            "If you lose it, the vault cannot be recovered.",
-            show="*",
-        )
-        if not pw1:
-            raise SystemExit
-        pw2 = simpledialog.askstring("Confirm", "Type it again:", show="*")
-        if pw1 != pw2:
-            messagebox.showerror("Mismatch", "Passwords don't match.")
-            raise SystemExit
+        master = _choose_new_master()
         vault_path.parent.mkdir(parents=True, exist_ok=True)
         with busy_cursor(root):
-            return Vault.create(vault_path, pw1)
+            return Vault.create(vault_path, master)
 
     vault = _ask_and_open(
         root, vault_path, "Unlock vault", f"Master password for {vault_path.name}:",
@@ -176,6 +165,56 @@ def _unlock_or_create(root: tk.Tk, vault_path: Path) -> Vault:
     if vault is None:
         raise SystemExit
     return vault
+
+
+def _choose_new_master() -> str:
+    """
+    Ask for the new vault's master password, twice, until the two match
+    and it doesn't look weak (or the user keeps it anyway). Exits if the
+    user cancels.
+
+    A mismatch or a "No" to the weak-password question asks again
+    instead of quitting: closing the app for a typo was unfriendly.
+    """
+    while True:
+        pw1 = simpledialog.askstring(
+            "New master password",
+            "Choose a master password.\n"
+            "If you lose it, the vault cannot be recovered.",
+            show="*",
+        )
+        if not pw1:                             # Cancel or empty
+            raise SystemExit
+        pw2 = simpledialog.askstring("Confirm", "Type it again:", show="*")
+        if pw2 is None:
+            raise SystemExit
+        if pw1 != pw2:
+            messagebox.showerror("Mismatch", "Passwords don't match. Try again.")
+            continue
+        if _accept_if_weak(
+            pw1,
+            "It protects every password you'll save. A passphrase of 6 random "
+            "words is much harder to crack and easy to remember.",
+        ):
+            return pw1
+
+
+def _accept_if_weak(password: str, why_it_matters: str) -> bool:
+    """
+    True if `password` doesn't look weak, or the user chose to keep it.
+
+    Shows strength.weakness()'s reason, so the user learns what's wrong
+    ("it's a common password with small changes...") instead of a bare
+    "looks weak". It asks rather than refuses: the check is a heuristic.
+    """
+    reason = weakness(password)
+    if reason is None:
+        return True
+    return bool(messagebox.askyesno(
+        "Weak password",
+        f"This password looks weak: {reason}.\n\n{why_it_matters}\n\nUse it anyway?",
+        icon="warning",
+    ))
 
 
 def _ask_and_open(root: tk.Tk, vault_path: Path, title: str, prompt: str) -> Vault | None:
@@ -626,12 +665,10 @@ class App:
         if new == current:
             messagebox.showerror("Same password", "That's the current master password.")
             return
-        if looks_weak(new) and not messagebox.askyesno(
-            "Weak password",
-            "This master password looks weak. A passphrase of random words "
-            "is much harder to crack and easy to remember: choose "
-            "\"Passphrase (words)\" in the Generate section.\n\nUse it anyway?",
-            icon="warning",
+        if not _accept_if_weak(
+            new,
+            "A passphrase of random words is much harder to crack and easy to "
+            "remember: choose \"Passphrase (words)\" in the Generate section.",
         ):
             return
 
@@ -678,12 +715,7 @@ class App:
         if password != again:
             messagebox.showerror("Mismatch", "The passwords don't match. Nothing exported.")
             return
-        if looks_weak(password) and not messagebox.askyesno(
-            "Weak password",
-            "This password looks weak, and the file holds a copy of every "
-            "password you have.\n\nUse it anyway?",
-            icon="warning",
-        ):
+        if not _accept_if_weak(password, "The file holds a copy of every password you have."):
             return
 
         entries = self.vault.list_all()

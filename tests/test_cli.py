@@ -692,7 +692,19 @@ def test_weak_master_warning_suggests_passphrase(
 ):
     monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "m"))
     main(["--vault", str(tmp_path / "v.json"), "init"])
-    assert "pg.py gen --passphrase" in capsys.readouterr().err
+    assert "pg gen --passphrase" in capsys.readouterr().err
+
+
+def test_weak_master_warning_says_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    # "Password1!" passed silently before: four kinds of characters
+    # looked "strong" by entropy alone.
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("Password1!", "Password1!"))
+    main(["--vault", str(tmp_path / "v.json"), "init"])
+    err = capsys.readouterr().err
+    assert "looks weak: it's a common password with small changes" in err
+    assert (tmp_path / "v.json").exists()                   # warned, not refused
 
 
 # --- automatic KDF upgrade -------------------------------------------------------

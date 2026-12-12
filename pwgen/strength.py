@@ -59,9 +59,8 @@ def estimate_entropy(password: str) -> float:
     dictionary attack cracks it in under a second. That's the
     fundamental limit of looking at characters in isolation.
 
-    For a more realistic estimate against dictionary attacks, you'd
-    use something like `zxcvbn` (a much larger library). We're keeping
-    it dependency-free here.
+    weakness() below adds the dictionary and pattern checks this can't
+    do; use it (or looks_weak) to judge a password a human chose.
     """
     if not password:
         return 0.0
@@ -97,15 +96,126 @@ def classify(bits: float) -> Strength:
     return Strength.WEAK
 
 
-def looks_weak(password: str) -> bool:
-    """
-    Rough check for passwords a human chose (e.g. the master password).
+# --- passwords a human chose ------------------------------------------------
+#
+# estimate_entropy() alone rates "Password1!" at 65 bits ("strong"):
+# it sees four kinds of characters and can't know that cracking tools
+# try "password" plus a digit and a symbol among their first guesses.
+# weakness() adds the checks that matter most for a human-chosen master
+# password: common passwords and their usual variants, single dictionary
+# words, keyboard sequences and repeats. Ideas from zxcvbn (Dropbox's
+# password strength estimator), in a much smaller form.
 
-    True when the estimated entropy is below the STRONG bucket. It's a
-    heuristic: it can't spot dictionary words, so callers should WARN on
-    True rather than refuse.
+# Characters people swap in for look-alike letters ("p@ssw0rd"). "1"
+# stands for "i" or "l", so there are two tables.
+_LOOKALIKES_I = str.maketrans("013457@$!+", "oieastasit")
+_LOOKALIKES_L = str.maketrans("013457@$!+", "oleastasit")
+
+# Runs people type by sliding along the keyboard or the alphabet. A
+# password that's a piece of one of these (or of it reversed) is guessed
+# almost at once, however long.
+_SEQUENCES = (
+    "abcdefghijklmnopqrstuvwxyz",
+    "01234567890",
+    "qwertyuiopasdfghjklzxcvbnm",       # keyboard rows, left to right
+    "qazwsxedcrfvtgbyhnujmikolp",       # keyboard columns, top to bottom
+    "1qaz2wsx3edc4rfv5tgb6yhn7ujm8ik9ol0p",
+)
+_MIN_SEQUENCE = 4                       # "abc" or "123" alone aren't worth flagging
+
+
+def _strip_ends(text: str) -> str:
+    """`text` without digits, symbols and spaces at either end: "Dragon2024!" -> "Dragon"."""
+    start, end = 0, len(text)
+    while start < end and not text[start].isalpha():
+        start += 1
+    while end > start and not text[end - 1].isalpha():
+        end -= 1
+    return text[start:end]
+
+
+def _variants(password: str) -> set[str]:
     """
-    return classify(estimate_entropy(password)) in (Strength.WEAK, Strength.FAIR)
+    The forms a cracking tool would reduce `password` to: lowercase,
+    look-alike characters turned back into letters, and digits/symbols
+    at the ends removed, in every combination.
+    """
+    lower = password.casefold()
+    forms = {lower, lower.translate(_LOOKALIKES_I), lower.translate(_LOOKALIKES_L)}
+    return forms | {_strip_ends(f) for f in forms} - {""}
+
+
+def _is_sequence(text: str) -> bool:
+    if len(text) < _MIN_SEQUENCE:
+        return False
+    return any(text in run or text in run[::-1] for run in _SEQUENCES)
+
+
+def _repeated_unit(text: str) -> str | None:
+    """The chunk `text` repeats, e.g. "abc" for "abcabcabc"; None if it isn't a repeat."""
+    for size in range(1, len(text) // 2 + 1):
+        if len(text) % size == 0 and text[:size] * (len(text) // size) == text:
+            return text[:size]
+    return None
+
+
+def weakness(password: str) -> str | None:
+    """
+    Why a password a human chose (e.g. the master password) looks weak,
+    or None if no check found a problem.
+
+    The reason completes the sentence "This password looks weak: ...".
+    Checks, in order:
+
+    1. One of the ~10,000 most common passwords (pwgen.common_passwords).
+    2. One of those, or a single dictionary word (the EFF wordlist), with
+       capitals, digits or symbols at the ends, or look-alike characters:
+       "P@ssw0rd", "Dragon2024!", "Barcelona1".
+    3. A keyboard or alphabet run: "qwertyuiop", "Abcdefgh1".
+    4. The same chunk repeated: "aaaaaaaaaaaa", "abc123abc123".
+    5. Too little estimated entropy (short, few kinds of characters).
+
+    Still a heuristic: it can't recognise names, dates or two words
+    joined together. Callers should WARN on a reason, not refuse.
+
+    A common word wrapped in many random digits is also flagged, though
+    it may be strong. That's on purpose: warning about a strong password
+    costs a click; missing a weak one can cost everything.
+    """
+    # Imported here: the lists are ~130 KB of text, and generating a
+    # password (the common case) never needs them.
+    from pwgen.common_passwords import COMMON_PASSWORDS
+    from pwgen.wordlist import WORDS
+
+    if password.casefold() in COMMON_PASSWORDS:
+        return "it's one of the 10,000 most common passwords"
+    variants = _variants(password)
+    if variants & COMMON_PASSWORDS:
+        return (
+            "it's a common password with small changes "
+            "(capitals, digits, symbols or look-alike characters)"
+        )
+    if variants & set(WORDS):
+        return "it's a single dictionary word with small changes"
+    if any(_is_sequence(v) for v in variants):
+        return "it's a keyboard or alphabet sequence"
+    unit = _repeated_unit(password.casefold())
+    # Repeating a chunk adds almost nothing: judge the chunk alone.
+    if unit is not None and _too_little_entropy(unit):
+        return "it repeats the same few characters"
+    if _too_little_entropy(password):
+        return "it's short, or uses few kinds of characters"
+    return None
+
+
+def _too_little_entropy(text: str) -> bool:
+    """Below the STRONG bucket (60 bits) by estimate_entropy()."""
+    return classify(estimate_entropy(text)) in (Strength.WEAK, Strength.FAIR)
+
+
+def looks_weak(password: str) -> bool:
+    """True if weakness() finds a problem. Callers should warn, not refuse."""
+    return weakness(password) is not None
 
 
 def entropy_for_passphrase(words: int) -> float:
