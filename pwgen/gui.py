@@ -905,9 +905,18 @@ class App:
         Windows also keep it out of the Win+V history and cloud sync
         (see pwgen.clipboard).
         """
-        if not clipboard.copy_private(text):
-            self.root.clipboard_clear()          # not Windows, or it refused
+        if not clipboard.available():
+            self.root.clipboard_clear()          # not Windows: Tk's clipboard
             self.root.clipboard_append(text)
+        elif not clipboard.copy_private(text):
+            # Another app is holding the clipboard. Tk's plain copy would
+            # put the password in the Win+V history, so ask for a retry.
+            messagebox.showwarning(
+                "Not copied",
+                "Another program is using the clipboard, so the password "
+                "wasn't copied.\n\nTry again in a moment.",
+            )
+            return
         self._clipboard_secret = text
 
         # A new copy restarts the countdown instead of stacking timers.

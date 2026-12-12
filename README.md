@@ -36,6 +36,11 @@ no server — your vault is one file on your machine.
 - **Automatic upgrade** of older vaults: vaults created with
   PBKDF2-HMAC-SHA256 still open, and are re-encrypted with Argon2id
   (same master password) the first time they're unlocked.
+- **Accents work on any keyboard**: the master password is normalized
+  to Unicode NFC before the key is derived, so a password with "ñ" or
+  "é" unlocks the vault whether the system typed those as one character
+  or as a letter plus an accent mark. Vaults from before this still
+  open, and are re-keyed the first time they're unlocked.
 - **Change the master password** (`change-master`, or Vault menu in the
   GUI): asks for the current one first, re-encrypts with a fresh salt,
   and warns if the new one looks weak.
@@ -50,7 +55,9 @@ no server — your vault is one file on your machine.
   the clipboard after 30 seconds (or when the window closes), unless
   you've copied something else since. On Windows they're also marked so
   they stay out of the clipboard history (`Win+V`) and aren't synced to
-  other devices, the same opt-out KeePass uses.
+  other devices, the same opt-out KeePass uses. If another program is
+  holding the clipboard, the GUI says so and copies nothing, rather than
+  making a plain copy that would land in `Win+V`.
 - **Copy buttons**: the *Show password* and *Edit* windows have a Copy
   button next to the username and the password.
 - **Auto-lock**: after 5 minutes without keyboard or mouse activity (or

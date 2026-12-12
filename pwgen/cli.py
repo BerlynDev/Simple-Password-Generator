@@ -228,7 +228,8 @@ def _open_vault(args: argparse.Namespace) -> Vault:
 
 def _upgrade_kdf_if_needed(v: Vault, master: str) -> None:
     """
-    Re-encrypt an older vault (e.g. PBKDF2) with the current KDF (Argon2id).
+    Re-encrypt an older vault (e.g. PBKDF2) with the current KDF (Argon2id),
+    or one whose key came from a master password that wasn't normalized.
 
     Unlocking is the only moment we hold the master password, so that's
     when we upgrade. A failure here (e.g. disk full) isn't fatal: the
@@ -236,13 +237,18 @@ def _upgrade_kdf_if_needed(v: Vault, master: str) -> None:
     """
     if not v.needs_kdf_upgrade:
         return
-    old = v.kdf.name
+    old = v.kdf
+    normalizing = v.needs_normalization
     try:
         v.upgrade_kdf(master)
     except (OSError, VaultChanged) as e:
         print(f"warning: could not upgrade the vault's encryption: {e}", file=sys.stderr)
         return
-    print(f"Upgraded vault key derivation: {old} -> {v.kdf.name}.", file=sys.stderr)
+    if old != v.kdf:
+        print(f"Upgraded vault key derivation: {old.name} -> {v.kdf.name}.", file=sys.stderr)
+    if normalizing:
+        print("Re-encrypted the vault so accented letters in the master password "
+              "work the same on every keyboard and system.", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------

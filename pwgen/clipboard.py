@@ -15,8 +15,9 @@ clipboard next to the text, as KeePass and other password managers do:
 - "CanUploadToCloudClipboard" = 0: not synced to other devices.
 
 Tk can't add formats, so this module calls the Win32 clipboard API with
-ctypes. Elsewhere (or if Windows refuses) the functions return False and
-the GUI falls back to Tk's clipboard.
+ctypes. Elsewhere the functions return False and the GUI falls back to
+Tk's clipboard. If Windows refuses (another app is holding the clipboard),
+the GUI asks you to try again instead: a plain copy would land in Win+V.
 """
 
 import ctypes
@@ -51,8 +52,13 @@ def copy_private(text: str) -> bool:
     Put `text` on the clipboard, marked to stay out of the clipboard
     history, cloud sync and clipboard monitors.
 
-    Returns False (clipboard untouched or only emptied) if it can't be
-    done here, so the caller can fall back to a plain copy.
+    All or nothing: returns False if it can't be done here, and then the
+    clipboard is either untouched (another app held it) or empty. The
+    text is never left on it without the opt-out formats, because the
+    Win+V history copies the clipboard as soon as we close it.
+
+    On Windows a False means "try again", not "copy it some other way":
+    a plain copy is exactly what lands in the history.
     """
     if not available():
         return False
@@ -60,18 +66,27 @@ def copy_private(text: str) -> bool:
     if not api.open():
         return False
     try:
-        if not api.user32.EmptyClipboard():
-            return False
-        data = (text + "\0").encode("utf-16-le")
-        if not api.set_data(_CF_UNICODETEXT, data):
-            return False
-        for name, value in PRIVATE_FORMATS.items():
-            fmt = api.user32.RegisterClipboardFormatW(name)
-            if not fmt or not api.set_data(fmt, value.to_bytes(4, "little")):
-                return False
-        return True
+        if api.user32.EmptyClipboard() and _put_marked(api, text):
+            return True
+        api.user32.EmptyClipboard()     # don't leave half of it behind
+        return False
     finally:
         api.user32.CloseClipboard()
+
+
+def _put_marked(api: "_Win32", text: str) -> bool:
+    """
+    Add the opt-out formats, then the text, to the open clipboard.
+
+    The formats go first so a failure never leaves unmarked text, even
+    for a moment; the order doesn't matter to Windows, which reads them
+    all together when the clipboard is closed.
+    """
+    for name, value in PRIVATE_FORMATS.items():
+        fmt = api.user32.RegisterClipboardFormatW(name)
+        if not fmt or not api.set_data(fmt, value.to_bytes(4, "little")):
+            return False
+    return api.set_data(_CF_UNICODETEXT, (text + "\0").encode("utf-16-le"))
 
 
 def clear() -> bool:
