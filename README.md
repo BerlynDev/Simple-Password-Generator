@@ -21,6 +21,13 @@ no server — your vault is one file on your machine.
   type. Ideal for the master password.
 - **Entropy meter**: every generated password reports its strength in bits
   and a coarse label (weak / fair / strong / very_strong).
+- **Weak master password warning** that says why: one of the 10,000
+  most common passwords, or one with small changes (`Password1!`,
+  `P@ssw0rd`, `Barcelona2024!`), a single dictionary word, a keyboard
+  sequence, a repeat, or simply too short. It warns, and lets you keep
+  it: a heuristic shouldn't lock you out of your own choice. Applies to
+  `init`, `change-master`, the KeePass export password, and the same
+  steps in the GUI.
 - **Encrypted vault** using Fernet (AES-128-CBC + HMAC-SHA256), with the
   key derived from the master password by **Argon2id** (64 MiB, 3 passes,
   4 lanes — RFC 9106's recommended settings). Argon2id is memory-hard:
@@ -375,7 +382,8 @@ future releases change settings the same way.
 pwgen/
 ├── generator.py    Pure password and passphrase generation. Uses `secrets`.
 ├── wordlist.py     The EFF Large Wordlist (7776 words), for passphrases.
-├── strength.py     Entropy estimation in bits.
+├── strength.py     Entropy estimation in bits; why a chosen password is weak.
+├── common_passwords.py  The ~10,000 most common passwords (SecLists).
 ├── storage.py      Encrypted vault (Fernet + Argon2id; reads legacy PBKDF2).
 ├── importers.py    Reads browser password exports (Brave, Chrome, Edge, Firefox...)
 │                   and writes the plaintext CSV export in the same format.
@@ -427,3 +435,9 @@ The passphrase wordlist in `pwgen/wordlist.py` is the
 Electronic Frontier Foundation (2016), used under
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/us/). The dice
 numbers were removed; the words are unchanged.
+
+The common-password list in `pwgen/common_passwords.py` is
+`10k-most-common.txt` from
+[SecLists](https://github.com/danielmiessler/SecLists) by Daniel
+Miessler and contributors, used under the MIT License. 16 entries with
+characters other than a-z and 0-9 were dropped.

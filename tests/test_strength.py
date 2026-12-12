@@ -10,7 +10,8 @@ import math
 
 import pytest
 
-from pwgen.generator import Charset
+from pwgen.common_passwords import COMMON_PASSWORDS
+from pwgen.generator import Charset, generate, generate_passphrase
 from pwgen.strength import (
     Strength,
     classify,
@@ -18,6 +19,7 @@ from pwgen.strength import (
     entropy_for_passphrase,
     estimate_entropy,
     looks_weak,
+    weakness,
 )
 
 
@@ -39,14 +41,72 @@ def test_entropy_for_passphrase(words: int, bits: float, label: Strength):
     ("hunter2", True),
     ("correct horse battery staple", False),
     ("Tr0ub4dor&3xQ9!zL", False),
-    # Known limitation, pinned on purpose: "Password1!" is trivially
-    # guessable, but it estimates at 10 * log2(94) ≈ 65.5 bits because
-    # the heuristic can't spot dictionary words. That's why callers only
-    # WARN on looks_weak() instead of trusting it to block.
-    ("Password1!", False),
+    # Used to be a pinned limitation: it estimates at 10 * log2(94) ≈ 65.5
+    # bits, "strong", by character classes alone. weakness() now sees
+    # "password" under the capital and the "1!".
+    ("Password1!", True),
 ])
 def test_looks_weak(password: str, weak: bool):
     assert looks_weak(password) is weak
+
+
+# --- weakness(): why a human-chosen password is weak ---
+
+COMMON = "it's one of the 10,000 most common passwords"
+VARIANT = (
+    "it's a common password with small changes "
+    "(capitals, digits, symbols or look-alike characters)"
+)
+WORD = "it's a single dictionary word with small changes"
+SEQUENCE = "it's a keyboard or alphabet sequence"
+REPEAT = "it repeats the same few characters"
+LOW_ENTROPY = "it's short, or uses few kinds of characters"
+
+
+@pytest.mark.parametrize("password, reason", [
+    ("password", COMMON),
+    ("QWERTY", COMMON),                     # case doesn't matter
+    ("Password1!", VARIANT),                # capital + digit + symbol
+    ("P@ssw0rd", VARIANT),                  # look-alike characters
+    ("Barcelona2024!", VARIANT),            # a common password with a year
+    ("!!Dragon??", VARIANT),                # symbols at both ends
+    ("He11o", VARIANT),                     # "1" read as "l": "hello"
+    ("Glider2024!", WORD),                  # an EFF word, not in the common list
+    ("Qwertyuiopasdf", SEQUENCE),
+    ("zyxwvutsrqponm", SEQUENCE),           # reversed alphabet
+    ("abc123abc123abc123", REPEAT),
+    ("aaaaaaaaaaaaaaaaaaaa", REPEAT),
+    ("m", LOW_ENTROPY),
+    ("hell0world", LOW_ENTROPY),
+])
+def test_weakness_explains_why(password: str, reason: str):
+    assert weakness(password) == reason
+
+
+@pytest.mark.parametrize("password", [
+    "correct horse battery staple",         # words, but four of them
+    "cradle-unwound-geology-stoic-reptile-clammy",
+    "Tr0ub4dor&3xQ9!zL",
+    "contraseña segura larga 77",
+    # Repeating a strong chunk is still strong.
+    "Tr0ub4dor&3xQ9!zLTr0ub4dor&3xQ9!zL",
+])
+def test_weakness_accepts_strong_passwords(password: str):
+    assert weakness(password) is None
+
+
+def test_weakness_never_flags_what_we_generate():
+    # A warning on a password the app itself suggested would teach users
+    # to ignore warnings.
+    for _ in range(500):
+        assert weakness(generate(20)) is None
+        assert weakness(generate_passphrase(6)) is None
+
+
+def test_common_password_list_is_clean():
+    assert len(COMMON_PASSWORDS) > 9_900
+    assert all(p.isascii() and p.isalnum() and p == p.lower() for p in COMMON_PASSWORDS)
+    assert {"password", "123456", "qwerty", "iloveyou"} <= COMMON_PASSWORDS
 
 # --- exact math ---
 

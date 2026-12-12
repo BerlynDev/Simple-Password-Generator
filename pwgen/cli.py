@@ -43,7 +43,7 @@ from pwgen.strength import (
     classify,
     entropy_for_generated,
     entropy_for_passphrase,
-    looks_weak,
+    weakness,
 )
 
 # The name this project is installed under (`[project] name` in pyproject.toml).
@@ -95,16 +95,17 @@ def _warn_if_weak_master(password: str) -> None:
     Print a warning (not an error) if a master password looks weak.
 
     The master password is the ONE secret protecting everything else, and
-    Argon2id only slows guessing down; it can't save a short password. We
-    warn instead of refusing because estimate_entropy() is only a rough
-    guess (it can't spot dictionary words), so a hard block would be
-    wrong in both directions.
+    Argon2id only slows guessing down; it can't save a guessable password.
+    We warn instead of refusing because weakness() is a heuristic (it
+    can't recognise names or dates, and may flag a strong password built
+    around a common word), so a hard block would be wrong both ways.
     """
-    if looks_weak(password):
+    reason = weakness(password)
+    if reason:
         print(
-            "warning: this master password looks weak. A passphrase of random "
-            "words is much harder to crack and easy to remember; "
-            "try `pg.py gen --passphrase`.",
+            f"warning: this master password looks weak: {reason}. A passphrase "
+            "of random words is much harder to crack and easy to remember; "
+            "try `pg gen --passphrase`.",
             file=sys.stderr,
         )
 
@@ -527,10 +528,11 @@ def cmd_export_keepass(args: argparse.Namespace) -> None:
     password = _read_secret(
         "Password for the KeePass file (may be your master password): ", confirm=True,
     )
-    if looks_weak(password):
+    reason = weakness(password)
+    if reason:
         print(
-            "warning: this password looks weak, and it protects a copy of "
-            "every password you have.",
+            f"warning: this password looks weak: {reason}. It protects a copy "
+            "of every password you have.",
             file=sys.stderr,
         )
     entries = v.list_all()
