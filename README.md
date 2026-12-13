@@ -46,6 +46,10 @@ no server — your vault is one file on your machine.
   and warns if the new one looks weak.
 - **Atomic, durable writes**: data is `fsync`ed to disk before the vault
   file is replaced, so a crash or power cut mid-save can't corrupt it.
+- **Automatic backups**: the first save of each day keeps the vault as it
+  was before it in a `backups` folder next to the vault (the last 10 days
+  with changes). `pg backup <folder>` or *Vault → Back up to…* copies it
+  anywhere else, like another disk. See [Backups](#backups).
 - **CLI** (`python pg.py …`) for scripting and quick lookups.
 - **GUI** (`python pg.py gui`) using Tkinter (zero extra dependencies).
   The password box always holds a fresh suggestion: one is ready when the
@@ -251,7 +255,7 @@ runs it with no arguments — it can't pass the `gui` subcommand to
 | Command           | What it does                                              |
 | ----------------- | --------------------------------------------------------- |
 | `init`            | Create a new vault. Prompts for the master password twice |
-| `change-master`   | Change the master password. Asks for the current one, then the new one twice. The old password stops working; there is no backup copy |
+| `change-master`   | Change the master password. Asks for the current one, then the new one twice. The old password stops working, and the automatic backups are replaced by one made with the new password |
 | `add <label>`     | Generate a password and store it under `<label>`. Add `--password` to type your own instead (hidden prompt) |
 | `list`            | Show all entries (passwords are NOT printed), A to Z by label; the last column is the site. `--sort site\|username\|length\|created` and `--reverse` change the order |
 | `get <label>`     | Show the password of the entry with that label (case-insensitive). With part of a label it names the matching labels instead; `--search` shows the password of every entry whose label contains the text |
@@ -259,6 +263,7 @@ runs it with no arguments — it can't pass the `gui` subcommand to
 | `remove <label>`  | Delete the entry with that label                          |
 | `gen`             | Generate a password, do not save                          |
 | `import-browser <f>` | Import the passwords CSV exported by a browser or password manager (see [Moving from a browser](#moving-from-a-browsers-password-manager)) |
+| `backup [<dest>]` | Copy the vault to a folder or file, e.g. on another disk. No password needed: it's the encrypted file. With no destination, lists the automatic backups. `--force` overwrites |
 | `export-keepass <f>` | Export every entry to a KeePass `.kdbx` file. Asks for a password for the file. `--force` overwrites an existing file (see [Using it on Android](#using-it-on-android)) |
 | `import-csv <f>`  | Import the legacy `SavedPws.csv` format (one pw per line). Passwords already in the vault are skipped, so importing twice adds nothing |
 | `gui`             | Launch the Tkinter window                                 |
@@ -275,6 +280,37 @@ Run `python pg.py <command> --help` for full flag reference.
 both find it, and adding a second `github` is refused (use `edit`
 instead). Vaults created before this rule may still contain duplicates;
 they open normally, and you can rename the extras in the GUI.
+
+## Backups
+
+Forgetting the master password can't be fixed, but losing the file can:
+keep backups.
+
+- **Automatic**: the first time the vault is saved on a given day, the
+  file as it was before that save is copied to `backups/vault-YYYY-MM-DD.json`
+  next to the vault (`~/.pwgen/backups/` by default). The newest 10 are
+  kept, so you can go back to how the vault was at the start of any of
+  the last 10 days you changed it. `pg backup` (or *Vault → Automatic
+  backups…*) lists them.
+- **By hand**: `pg backup D:\` or *Vault → Back up to…* writes
+  `vault-backup-YYYY-MM-DD.json` wherever you choose. The automatic ones
+  are on the same disk as the vault, so keep one of these on another disk
+  or a USB stick.
+
+Every backup is the encrypted vault file, byte for byte. It opens with
+the master password the vault had when it was made. That's why
+`change-master` deletes the automatic backups and makes one new one with
+the new password: otherwise the old password, maybe the one that leaked,
+would still open a copy of everything. Backups made by hand can't be
+reached, so replace them yourself after changing the password.
+
+To restore one, close the app and copy the backup over the vault file:
+
+```
+Copy-Item ~\.pwgen\backups\vault-2026-12-13.json ~\.pwgen\vault.json
+```
+
+To look inside a backup without restoring it: `pg --vault <backup file> list`.
 
 ## Moving from a browser's password manager
 
@@ -392,6 +428,7 @@ pwgen/
 ├── strength.py     Entropy estimation in bits; why a chosen password is weak.
 ├── common_passwords.py  The ~10,000 most common passwords (SecLists).
 ├── storage.py      Encrypted vault (Fernet + Argon2id; reads legacy PBKDF2).
+├── backup.py       Daily automatic backups and copies made by hand.
 ├── importers.py    Reads browser password exports (Brave, Chrome, Edge, Firefox...)
 │                   and writes the plaintext CSV export in the same format.
 ├── keepass.py      Writes KeePass (.kdbx 4) files, e.g. for KeePassDX on Android.

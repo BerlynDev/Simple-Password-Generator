@@ -587,3 +587,66 @@ def test_export_to_an_unwritable_path_says_so(
     monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **_k: str(tmp_path))
     app._on_export()
     assert dialogs == ["Export failed"]
+
+
+# --- backups ----------------------------------------------------------------------
+
+def test_back_up_to_writes_a_copy_that_opens(
+    app: gui.App, dialogs: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    with app.vault.changes():
+        app.vault.add(Entry(label="github", password="pw"))
+    out = tmp_path / "usb" / "my-backup.json"
+    out.parent.mkdir()
+    monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **_k: str(out))
+    app._on_backup()
+
+    assert dialogs == ["Backed up"]
+    assert [e.label for e in Vault.open(out, "master-pw").list_all()] == ["github"]
+
+
+def test_back_up_cancelled_does_nothing(
+    app: gui.App, dialogs: list[str], monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **_k: "")
+    app._on_backup()
+    assert dialogs == []
+
+
+def test_back_up_to_an_unwritable_path_says_so(
+    app: gui.App, dialogs: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    # A folder that isn't there: the copy can't be written.
+    monkeypatch.setattr(gui.filedialog, "asksaveasfilename",
+                        lambda **_k: str(tmp_path / "missing" / "b.json"))
+    app._on_backup()
+    assert dialogs == ["Backup failed"]
+
+
+def test_automatic_backups_window_lists_them(
+    app: gui.App, monkeypatch: pytest.MonkeyPatch,
+):
+    messages: list[str] = []
+    monkeypatch.setattr(gui.messagebox, "showinfo",
+                        lambda _t, message, **_k: messages.append(message))
+    app._on_show_backups()
+    assert "No automatic backups yet" in messages[-1]
+
+    with app.vault.changes():
+        app.vault.add(Entry(label="github", password="pw"))   # first save today
+    app._on_show_backups()
+    assert "vault-20" in messages[-1]
+
+
+def test_change_master_mentions_the_backups(
+    app: gui.App, monkeypatch: pytest.MonkeyPatch,
+):
+    messages: list[str] = []
+    monkeypatch.setattr(gui.messagebox, "showinfo",
+                        lambda _t, message, **_k: messages.append(message))
+    strong = "cradle-unwound-geology-stoic-reptile-clammy"
+    _answers(monkeypatch, "master-pw", strong, strong)
+    app._on_change_master()
+
+    assert app.vault.check_master_password(strong)
+    assert "automatic backups were replaced" in messages[-1]

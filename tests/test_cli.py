@@ -1192,3 +1192,74 @@ def test_edit_refuses_to_overwrite_a_change_made_meanwhile(
 
     on_disk = {e.label: e.password for e in Vault.open(vault, "m").list_all()}
     assert on_disk == {"github": "old", "from-gui": "x"}
+
+
+# --- backup ------------------------------------------------------------------
+
+def _must_not_ask(_prompt: str = "") -> str:
+    raise AssertionError("pg backup copies the encrypted file: no password needed")
+
+
+def test_backup_to_a_folder_needs_no_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    v = Vault.create(vault, "m")
+    v.add(Entry(label="github", password="pw"))
+    v.save()
+    usb = tmp_path / "usb"
+    usb.mkdir()
+
+    monkeypatch.setattr("getpass.getpass", _must_not_ask)
+    main(["--vault", str(vault), "backup", str(usb)])
+    (copy,) = usb.iterdir()
+    assert copy.name.startswith("v-backup-")
+    assert [e.label for e in Vault.open(copy, "m").list_all()] == ["github"]
+    assert "current master password" in capsys.readouterr().err
+
+
+def test_backup_wont_overwrite_without_force(tmp_path: Path):
+    vault = tmp_path / "v.json"
+    Vault.create(vault, "m")
+    target = tmp_path / "copy.json"
+    target.write_text("older backup")
+    with pytest.raises(SystemExit, match="--force"):
+        main(["--vault", str(vault), "backup", str(target)])
+    assert target.read_text() == "older backup"
+
+    main(["--vault", str(vault), "backup", str(target), "--force"])
+    assert target.read_bytes() == vault.read_bytes()
+
+
+def test_backup_of_a_missing_vault_is_a_clean_error(tmp_path: Path):
+    with pytest.raises(SystemExit, match="can't be backed up"):
+        main(["--vault", str(tmp_path / "nope.json"), "backup", str(tmp_path)])
+
+
+def test_backup_with_no_destination_lists_the_automatic_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    Vault.create(vault, "m")
+    main(["--vault", str(vault), "backup"])
+    assert "No automatic backups yet" in capsys.readouterr().err
+
+    v = Vault.open(vault, "m")
+    v.add(Entry(label="github", password="pw"))
+    v.save()                                     # first save today: keeps one
+    main(["--vault", str(vault), "backup"])
+    out, err = capsys.readouterr()
+    assert out.count("v-20") == 1                # v-YYYY-MM-DD.json
+    assert "copy it over the vault file" in err
+
+
+def test_change_master_explains_what_happened_to_the_backups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+):
+    vault = tmp_path / "v.json"
+    Vault.create(vault, "m")
+    monkeypatch.setattr("getpass.getpass", _stub_getpass("m", "new-m-pass", "new-m-pass"))
+    main(["--vault", str(vault), "change-master"])
+    err = capsys.readouterr().err
+    assert "automatic backups were replaced" in err
+    assert "`pg backup`" in err                  # copies made by hand: your job

@@ -19,12 +19,12 @@ deriving, so the window would freeze just the same (see busy_cursor).
 import tkinter as tk
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from pwgen import clipboard
+from pwgen import backup, clipboard
 from pwgen.generator import (
     DEFAULT_WORDS,
     MAX_WORDS,
@@ -353,6 +353,11 @@ class App:
         vault_menu.add_command(
             label="Export to KeePass (.kdbx)…", command=self._on_export_keepass,
         )
+        vault_menu.add_separator()
+        vault_menu.add_command(label="Back up to…", command=self._on_backup)
+        vault_menu.add_command(
+            label="Automatic backups…", command=self._on_show_backups,
+        )
         menubar.add_cascade(label="Vault", menu=vault_menu)
         self.root.config(menu=menubar)
         self.root.bind("<Control-l>", lambda _e: self.lock())
@@ -674,7 +679,7 @@ class App:
 
         try:
             with busy_cursor(self.root):
-                self.vault.change_master_password(new)
+                left = self.vault.change_master_password(new)
         except VaultChanged as e:
             self._save_failed(e)
             return
@@ -685,8 +690,65 @@ class App:
             )
             return
         self.status_var.set("Master password changed.")
+        if left:
+            messagebox.showwarning(
+                "Old backups left",
+                "Master password changed, but these automatic backups couldn't be "
+                "deleted and still open with the OLD password. Delete them "
+                "yourself:\n\n" + "\n".join(str(p) for p in left),
+            )
+            return
         messagebox.showinfo(
-            "Done", "Master password changed. The old one no longer opens this vault.",
+            "Done",
+            "Master password changed. The old one no longer opens this vault.\n\n"
+            "The automatic backups were replaced by one made with the new "
+            "password. Backups you made yourself (Back up to…) still open with "
+            "the old one: make a new one.",
+        )
+
+    def _on_backup(self) -> None:
+        """Copy the vault file somewhere else, e.g. another disk or a USB stick."""
+        path = filedialog.asksaveasfilename(
+            title="Back up the vault",
+            defaultextension=self.vault_path.suffix,
+            filetypes=[("Vault backup", f"*{self.vault_path.suffix}")],
+            initialfile=f"{self.vault_path.stem}-backup-{date.today().isoformat()}"
+                        f"{self.vault_path.suffix}",
+        )
+        if not path:
+            return                  # cancelled
+        try:
+            # The save dialog already asked before replacing an existing file.
+            copy = backup.copy_to(self.vault_path, Path(path), overwrite=True)
+        except (CorruptedVault, OSError) as e:
+            messagebox.showerror("Backup failed", f"Could not back up the vault:\n{e}")
+            return
+        self.status_var.set(f"Backed up to {copy.name}.")
+        messagebox.showinfo(
+            "Backed up",
+            f"Saved a copy of the vault to:\n{copy}\n\n"
+            "It opens with your current master password. Keep it on another "
+            "disk or a USB stick: the automatic backups are on this one.",
+        )
+
+    def _on_show_backups(self) -> None:
+        """Say where the automatic backups are and which days they cover."""
+        found = backup.list_backups(self.vault_path)
+        folder = backup.backups_dir(self.vault_path)
+        if not found:
+            messagebox.showinfo(
+                "Automatic backups",
+                f"No automatic backups yet.\n\nThe first save of each day keeps "
+                f"one in:\n{folder}",
+            )
+            return
+        names = "\n".join(p.name for p in found)
+        messagebox.showinfo(
+            "Automatic backups",
+            f"In {folder} (newest first):\n\n{names}\n\n"
+            "Each is the vault as it was before the first change of that day. "
+            "To go back to one, close this window and copy it over:\n"
+            f"{self.vault_path}",
         )
 
     def _on_export_keepass(self) -> None:
