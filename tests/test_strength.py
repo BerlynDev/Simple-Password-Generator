@@ -84,7 +84,7 @@ def test_weakness_explains_why(password: str, reason: str):
 
 
 @pytest.mark.parametrize("password", [
-    "correct horse battery staple",         # words, but four of them
+    "correct horse battery staple",         # 4 words, but not all from the EFF list
     "cradle-unwound-geology-stoic-reptile-clammy",
     "Tr0ub4dor&3xQ9!zL",
     "contraseña segura larga 77",
@@ -101,6 +101,25 @@ def test_weakness_never_flags_what_we_generate():
     for _ in range(500):
         assert weakness(generate(20)) is None
         assert weakness(generate_passphrase(6)) is None
+
+
+@pytest.mark.parametrize("password, count", [
+    ("cradle-unwound-geology-stoic", 4),            # what `pg gen --passphrase --words 4` makes
+    ("Cradle Unwound Geology Stoic", 4),            # capitalized, spaces
+    ("cradle.unwound.geology", 3),
+    ("unwound7stoic", 2),                           # any non-letters join them
+])
+def test_weakness_flags_short_passphrases(password: str, count: int):
+    reason = weakness(password)
+    assert reason is not None
+    assert reason.startswith(f"it's only {count} dictionary words")
+    assert "6 or more" in reason
+
+
+def test_five_or_more_passphrase_words_are_fine():
+    for words in (5, 6, 8):
+        for _ in range(100):
+            assert weakness(generate_passphrase(words)) is None
 
 
 def test_common_password_list_is_clean():

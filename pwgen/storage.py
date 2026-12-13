@@ -39,14 +39,16 @@ import hmac
 import json
 import os
 import secrets
+import sys
 import tempfile
+import time
 import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
@@ -699,23 +701,21 @@ class Vault:
         Without this check, our save would silently drop their entry, or
         even put back an old master password after `pg change-master`.
 
-        The check and the write are two steps, so a write by someone else
-        in the few milliseconds between them would still be lost. Closing
-        that gap needs an OS file lock; for one person running a couple
-        of programs, the check catches the realistic cases.
+        The check and the write happen while holding an OS lock on a
+        `<vault>.lock` file next to the vault (see _vault_lock), so no
+        other program can write between them: two saves at the same moment
+        are taken in turn, and the second one sees the first one's change.
 
         The first save of each day first copies the file as it was to the
         backups folder (pwgen.backup.daily_backup).
 
         Raises:
             VaultChanged: the file changed on disk; nothing was written.
+            TimeoutError: another program held the lock for too long.
             OSError: the file (or today's backup) couldn't be written.
         """
-        current = _read_if_exists(self._path)
-        found = None if current is None else hashlib.sha256(current).digest()
-        if found != self._fingerprint:
-            raise VaultChanged()
-
+        # Encrypt first, outside the lock: it doesn't depend on the file,
+        # and the lock should be held for as short a time as possible.
         plaintext = json.dumps(
             {"entries": [asdict(e) for e in self._entries]},
             ensure_ascii=False,
@@ -731,10 +731,16 @@ class Vault:
         }
 
         data = json.dumps(envelope, indent=2).encode("utf-8")
-        if current is not None:
-            # The first save of the day keeps the file as it was before it.
-            backup.daily_backup(self._path, current)
-        write_atomically(self._path, data)
+
+        with _vault_lock(self._path):
+            current = _read_if_exists(self._path)
+            found = None if current is None else hashlib.sha256(current).digest()
+            if found != self._fingerprint:
+                raise VaultChanged()
+            if current is not None:
+                # The first save of the day keeps the file as it was before it.
+                backup.daily_backup(self._path, current)
+            write_atomically(self._path, data)
         self._fingerprint = hashlib.sha256(data).digest()
 
 
@@ -799,6 +805,80 @@ def _decrypt_entries(key: bytes, ciphertext: bytes) -> list[Entry]:
 
 
 # --- writing the file -------------------------------------------------------
+
+# How long save() waits for another program's save to finish. A save holds
+# the lock for milliseconds, so this is only reached if something is stuck.
+LOCK_TIMEOUT_SECONDS = 10.0
+_LOCK_RETRY_SECONDS = 0.05
+
+
+def lock_path(vault_path: Path) -> Path:
+    """The file save() locks: vault.json -> vault.json.lock, next to it."""
+    return vault_path.with_name(vault_path.name + ".lock")
+
+
+@contextmanager
+def _vault_lock(vault_path: Path) -> Iterator[None]:
+    """
+    Hold an exclusive OS lock while checking and writing the vault, so two
+    programs (the GUI and `pg`) can't both pass the "unchanged?" check
+    and then overwrite each other.
+
+    The lock is on a separate, empty `.lock` file, not on the vault: on
+    Windows a file that's open can't be replaced by os.replace(), which
+    the atomic write needs. The OS releases the lock when the program
+    exits, even if it crashes, so a stale lock file is harmless: it's
+    left in place and simply locked again next time.
+
+    Raises:
+        TimeoutError: another program held the lock for LOCK_TIMEOUT_SECONDS.
+    """
+    with open(lock_path(vault_path), "a+b") as handle:
+        deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
+        while not _try_lock(handle):
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    "another program is saving the vault and didn't finish; "
+                    "nothing was saved, try again"
+                )
+            time.sleep(_LOCK_RETRY_SECONDS)
+        try:
+            yield
+        finally:
+            _unlock(handle)
+
+
+# Each OS has its own locking call; mypy checks only the branch for the
+# platform it's checking, like the real interpreter runs only one.
+if sys.platform == "win32":
+    import msvcrt
+
+    def _try_lock(handle: IO[bytes]) -> bool:
+        handle.seek(0)
+        try:
+            # Lock the first byte (it needn't exist). Non-blocking: we
+            # retry ourselves, so we can give up with a clear message.
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+
+    def _unlock(handle: IO[bytes]) -> None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _try_lock(handle: IO[bytes]) -> bool:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
+    def _unlock(handle: IO[bytes]) -> None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
 
 def write_atomically(path: Path, data: bytes) -> None:
     """
