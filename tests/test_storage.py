@@ -14,6 +14,8 @@ Covers:
 import base64
 import json
 import os
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -874,3 +876,84 @@ def test_failed_rekey_keeps_the_old_key_flag(
     v.add(Entry(label="b", password="x"))
     v.save()                                     # and saving with it still works
     assert len(Vault.open(path, COMPOSED).list_all()) == 2
+
+
+# --- the lock around check-and-write ----------------------------------------------
+
+def _two_programs(path: Path) -> tuple[Vault, Vault]:
+    """The same vault opened twice, like the GUI and `pg` at the same time."""
+    Vault.create(path, MASTER)
+    return Vault.open(path, MASTER), Vault.open(path, MASTER)
+
+
+def test_simultaneous_saves_are_taken_in_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    # Both programs check "unchanged?" and write. Slow writes make them
+    # overlap: without the lock, both checks pass and one entry is lost.
+    path = tmp_path / "v.json"
+    gui_side, cli_side = _two_programs(path)
+    real_write = storage.write_atomically
+
+    def slow_write(target: Path, data: bytes) -> None:
+        time.sleep(0.2)
+        real_write(target, data)
+    monkeypatch.setattr(storage, "write_atomically", slow_write)
+
+    results: dict[str, str] = {}
+
+    def save(name: str, vault: Vault) -> None:
+        vault.add(Entry(label=name, password="x"))
+        try:
+            vault.save()
+            results[name] = "saved"
+        except VaultChanged:
+            results[name] = "refused"
+
+    threads = [threading.Thread(target=save, args=args)
+               for args in (("from-gui", gui_side), ("from-cli", cli_side))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert sorted(results.values()) == ["refused", "saved"]
+    saved = next(name for name, r in results.items() if r == "saved")
+    assert [e.label for e in Vault.open(path, MASTER).list_all()] == [saved]
+
+
+def test_a_held_lock_makes_save_wait_then_give_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    path = tmp_path / "v.json"
+    v = Vault.create(path, MASTER)
+    before = path.read_bytes()
+    monkeypatch.setattr(storage, "LOCK_TIMEOUT_SECONDS", 0.2)
+    with storage._vault_lock(path):              # "another program" is saving
+        v.add(Entry(label="a", password="x"))
+        with pytest.raises(TimeoutError, match="another program is saving"):
+            v.save()
+    assert path.read_bytes() == before
+
+
+def test_the_lock_is_released_after_saves_and_failures(tmp_path: Path):
+    path = tmp_path / "v.json"
+    first, second = _two_programs(path)
+    first.add(Entry(label="a", password="x"))
+    first.save()
+    second.add(Entry(label="b", password="x"))
+    with pytest.raises(VaultChanged):            # raised while holding the lock
+        second.save()
+    first.add(Entry(label="c", password="x"))
+    first.save()                                 # would time out if still held
+    assert storage.lock_path(path).exists()      # left in place: harmless
+
+
+def test_a_leftover_lock_file_doesnt_block(tmp_path: Path):
+    # The OS releases locks when a program exits, even if it crashed; the
+    # file itself doesn't mean "locked".
+    path = tmp_path / "v.json"
+    storage.lock_path(path).write_bytes(b"left by a crashed program")
+    v = Vault.create(path, MASTER)
+    v.add(Entry(label="a", password="x"))
+    v.save()
