@@ -433,6 +433,25 @@ input). The GUI's password suggestions are tested on a real Tk window
 (skipped where there's no display, such as the Linux CI runner); the
 rest of the GUI is tested through the layers underneath it.
 
+### Keeping dependencies safe
+
+All the encryption goes through `cryptography`, so its security matters
+as much as this code's:
+
+- **Dependabot** (`.github/dependabot.yml`) opens a pull request each week
+  when `cryptography`, a development tool or a GitHub Action has a new
+  version. CI checks it before you merge.
+- **Dependency audit** (`.github/workflows/audit.yml`) runs
+  [pip-audit](https://pypi.org/project/pip-audit/) on `requirements.txt`
+  against the public vulnerability databases, when the dependencies
+  change and every Monday (a flaw can be published while the code stays
+  the same). A red run means: update `cryptography`. To run it yourself:
+
+  ```
+  pip install -r requirements-audit.txt
+  python -m pip_audit --requirement requirements.txt
+  ```
+
 ## License
 
 See [LICENSE](LICENSE).

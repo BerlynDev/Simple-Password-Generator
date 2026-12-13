@@ -1,0 +1,8 @@
+# Audit dependencies — only needed for the "Dependency audit" CI workflow,
+# which checks requirements.txt against known vulnerabilities.
+# Run it yourself with:
+#     pip install -r requirements-audit.txt
+#     python -m pip_audit --requirement requirements.txt
+# Pinned like the linters; Dependabot proposes updates.
+
+pip-audit==2.10.1
