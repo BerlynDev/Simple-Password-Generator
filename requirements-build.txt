@@ -5,4 +5,4 @@
 # Kept out of requirements-dev.txt so CI doesn't install PyInstaller
 # (a large download) on every run just to execute the tests.
 
-pyinstaller>=6.0.0
+pyinstaller>=6.22.3
