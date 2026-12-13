@@ -14,6 +14,7 @@ import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
+from pwgen import backup
 from pwgen.generator import (
     DEFAULT_WORDS,
     MAX_WORDS,
@@ -282,10 +283,26 @@ def cmd_change_master(args: argparse.Namespace) -> None:
     if v.check_master_password(new):
         raise SystemExit("error: the new master password is the same as the current one")
     _warn_if_weak_master(new)
-    v.change_master_password(new)
+    left = v.change_master_password(new)
     print(
         "Master password changed. The old one no longer opens this vault.",
         file=sys.stderr,
+    )
+    print(_backups_after_master_change(left), file=sys.stderr)
+
+
+def _backups_after_master_change(left: list[Path]) -> str:
+    """What happened to the backups after a master password change."""
+    if left:
+        names = "\n  ".join(str(p) for p in left)
+        return (
+            "warning: these automatic backups couldn't be deleted and still open "
+            f"with the OLD password; delete them yourself:\n  {names}"
+        )
+    return (
+        "The automatic backups were replaced by one made with the new password. "
+        "Backups you made yourself (`pg backup`) still open with the old one: "
+        "replace them with a new `pg backup`."
     )
 
 
@@ -562,6 +579,50 @@ def cmd_import_browser(args: argparse.Namespace) -> None:
     )
 
 
+def cmd_backup(args: argparse.Namespace) -> None:
+    """
+    Copy the vault to a folder or file (e.g. on another disk), or with no
+    destination, list the automatic backups.
+
+    No master password needed: the copy is the encrypted file itself.
+    """
+    if args.destination is None:
+        _list_backups(args.vault)
+        return
+    try:
+        copy = backup.copy_to(args.vault, args.destination, overwrite=args.force)
+    except CorruptedVault as e:
+        raise SystemExit(f"error: the vault can't be backed up ({e})") from None
+    except FileExistsError as e:
+        raise SystemExit(f"error: {e} (use --force to overwrite it)") from None
+    except OSError as e:
+        raise SystemExit(f"error: cannot write the backup: {e}") from None
+    print(
+        f"Backed up to {copy}. It opens with your current master password; "
+        "after changing it, make a new backup.",
+        file=sys.stderr,
+    )
+
+
+def _list_backups(vault: Path) -> None:
+    """`pg backup` with no destination: where the automatic backups are."""
+    found = backup.list_backups(vault)
+    folder = backup.backups_dir(vault)
+    if not found:
+        print(f"No automatic backups yet. The first save of each day keeps one in {folder}.",
+              file=sys.stderr)
+        return
+    print(f"Automatic backups in {folder} (newest first):")
+    for path in found:
+        print(f"  {path.name}")
+    print(
+        f"\nEach is the vault as it was before the first change of that day "
+        f"(the last {backup.BACKUPS_TO_KEEP} days with changes are kept). To go "
+        "back to one, close the app and copy it over the vault file.",
+        file=sys.stderr,
+    )
+
+
 def cmd_export_keepass(args: argparse.Namespace) -> None:
     """
     Write every entry to a KeePass (.kdbx) file, e.g. to use them on a
@@ -729,6 +790,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("file", type=Path, help="The .kdbx file to create")
     s.add_argument("--force", action="store_true", help="Overwrite the file if it exists")
     s.set_defaults(func=cmd_export_keepass)
+
+    # backup
+    s = sub.add_parser(
+        "backup",
+        help="Copy the vault to a folder or file (e.g. another disk); "
+             "with no destination, list the automatic backups",
+    )
+    s.add_argument(
+        "destination", type=Path, nargs="?",
+        help="A folder (the copy is named vault-backup-<date>.json) or a file",
+    )
+    s.add_argument("--force", action="store_true", help="Overwrite the file if it exists")
+    s.set_defaults(func=cmd_backup)
 
     # gui
     s = sub.add_parser("gui", help="Launch the Tkinter GUI")

@@ -28,6 +28,9 @@ Several programs may have the same vault open (the GUI, and `pg` in a
 terminal). Each one remembers a fingerprint of the file as it read or
 wrote it, and save() refuses to overwrite a file someone else has changed
 since (VaultChanged). See Vault.save.
+
+The first save of each day also keeps a copy of the file as it was before
+it, in a `backups` folder next to the vault (see pwgen.backup).
 """
 
 import base64
@@ -49,6 +52,8 @@ from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+
+from pwgen import backup
 
 # --- constants ------------------------------------------------------------
 
@@ -622,7 +627,7 @@ class Vault:
             raise ValueError("wrong master password")
         self._rekey(master_password)
 
-    def change_master_password(self, new_master_password: str) -> None:
+    def change_master_password(self, new_master_password: str) -> list[Path]:
         """
         Re-encrypt the vault under a new master password, and save it.
 
@@ -634,9 +639,15 @@ class Vault:
         memory and the old file stays on disk, so the old password keeps
         working and nothing is half-changed.
 
-        The previous file is replaced, not backed up: a backup would still
-        open with the OLD password, defeating the point if that password
-        was compromised.
+        The automatic backups are deleted afterwards and replaced by one
+        copy of the re-encrypted vault: they would still open with the OLD
+        password, defeating the point if that password was compromised.
+        Backups made by hand elsewhere (`pg backup`) can't be reached, so
+        the CLI and GUI remind the user about them.
+
+        Returns:
+            The automatic backups that couldn't be deleted (normally none).
+            They still open with the old password: tell the user.
 
         Raises:
             ValueError: if the new password is empty.
@@ -645,6 +656,14 @@ class Vault:
         if not new_master_password:
             raise ValueError("master password cannot be empty")
         self._rekey(new_master_password)
+        # From here the change is done and saved; what follows is cleanup,
+        # and a failure in it must not look like the change failed.
+        left = backup.remove_all(self._path)
+        try:
+            backup.write_backup(self._path, self._path.read_bytes())
+        except OSError:
+            pass                    # no backup until the next day's first save
+        return left
 
     def _rekey(self, password: str) -> None:
         """
@@ -685,11 +704,16 @@ class Vault:
         that gap needs an OS file lock; for one person running a couple
         of programs, the check catches the realistic cases.
 
+        The first save of each day first copies the file as it was to the
+        backups folder (pwgen.backup.daily_backup).
+
         Raises:
             VaultChanged: the file changed on disk; nothing was written.
-            OSError: the file couldn't be written.
+            OSError: the file (or today's backup) couldn't be written.
         """
-        if _fingerprint_of(self._path) != self._fingerprint:
+        current = _read_if_exists(self._path)
+        found = None if current is None else hashlib.sha256(current).digest()
+        if found != self._fingerprint:
             raise VaultChanged()
 
         plaintext = json.dumps(
@@ -707,16 +731,19 @@ class Vault:
         }
 
         data = json.dumps(envelope, indent=2).encode("utf-8")
+        if current is not None:
+            # The first save of the day keeps the file as it was before it.
+            backup.daily_backup(self._path, current)
         write_atomically(self._path, data)
         self._fingerprint = hashlib.sha256(data).digest()
 
 
 # --- reading the file -------------------------------------------------------
 
-def _fingerprint_of(path: Path) -> bytes | None:
-    """SHA-256 of the file's bytes, or None if there's no file."""
+def _read_if_exists(path: Path) -> bytes | None:
+    """The file's bytes, or None if there's no file."""
     try:
-        return hashlib.sha256(path.read_bytes()).digest()
+        return path.read_bytes()
     except FileNotFoundError:
         return None
 
