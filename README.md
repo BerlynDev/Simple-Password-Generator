@@ -218,10 +218,18 @@ VS Code's UI.
 
 ### Running the standalone executable
 
-After building (see [Building a Windows .exe](#building-a-windows-exe)),
-double-click `dist\PasswordManager.exe`. No Python install required, no
+Download `PasswordManager.exe` from the
+[latest release](https://github.com/BerlynDev/Simple-Password-Generator/releases/latest),
+or build it yourself (see [Building a Windows .exe](#building-a-windows-exe))
+and double-click `dist\PasswordManager.exe`. No Python install required, no
 terminal — straight to the unlock dialog. It uses the same default vault
 as `python pg.py gui`.
+
+The release `.exe` isn't code-signed, so Windows SmartScreen may say it
+"protected your PC": choose *More info → Run anyway*. Before that, check
+that the download wasn't altered: the release notes give its SHA-256, and
+`Get-FileHash PasswordManager.exe` in PowerShell must print the same.
+What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Building a Windows .exe
 
