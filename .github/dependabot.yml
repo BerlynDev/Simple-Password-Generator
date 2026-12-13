@@ -1,0 +1,25 @@
+# Dependabot opens a pull request when a dependency has a new version, so
+# updates arrive as small, reviewable PRs that CI checks before merging.
+# Docs: https://docs.github.com/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+version: 2
+updates:
+  # Python packages: requirements*.txt and pyproject.toml.
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: weekly
+    # Tools only used to develop and test (ruff, mypy, pytest, pykeepass)
+    # come in one PR a week instead of one each.
+    groups:
+      dev-tools:
+        patterns: ["pytest", "ruff", "mypy", "pykeepass", "pip-audit"]
+    commit-message:
+      prefix: "deps"
+
+  # The actions the CI workflows use (actions/checkout, setup-python...).
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "ci"
