@@ -23,8 +23,9 @@ no server — your vault is one file on your machine.
   and a coarse label (weak / fair / strong / very_strong).
 - **Weak master password warning** that says why: one of the 10,000
   most common passwords, or one with small changes (`Password1!`,
-  `P@ssw0rd`, `Barcelona2024!`), a single dictionary word, a keyboard
-  sequence, a repeat, or simply too short. It warns, and lets you keep
+  `P@ssw0rd`, `Barcelona2024!`), a single dictionary word, a passphrase
+  of only 2 to 4 words (6 are recommended), a keyboard sequence, a
+  repeat, or simply too short. It warns, and lets you keep
   it: a heuristic shouldn't lock you out of your own choice. Applies to
   `init`, `change-master`, the KeePass export password, and the same
   steps in the GUI.
@@ -99,7 +100,9 @@ no server — your vault is one file on your machine.
   the vault since this one read it, saving is refused instead of
   overwriting its changes. The GUI then loads the latest version (or,
   if the master password was changed elsewhere, asks for the new one)
-  and asks you to redo your last change.
+  and asks you to redo your last change. The check and the write happen
+  under an OS file lock (`vault.json.lock`, next to the vault), so two
+  saves at the same instant are taken in turn rather than one being lost.
 
 ## Threat model — read this before trusting it
 

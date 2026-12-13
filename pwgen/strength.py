@@ -12,6 +12,7 @@ Why bits? Because every additional bit doubles the attacker's work. A
 """
 
 import math
+import re
 import string
 from enum import Enum
 
@@ -123,6 +124,25 @@ _SEQUENCES = (
 )
 _MIN_SEQUENCE = 4                       # "abc" or "123" alone aren't worth flagging
 
+# A passphrase of 4 random words from the EFF list has ~51.7 bits: fine for
+# a website, but a stolen vault file can be attacked offline for as long as
+# it takes. 6 words (~77.5 bits) is what the EFF and DEFAULT_WORDS suggest.
+MAX_SHORT_PASSPHRASE_WORDS = 4
+MIN_GOOD_PASSPHRASE_WORDS = 6
+
+
+def _dictionary_words(password: str, words: set[str]) -> list[str] | None:
+    """
+    The words of `password` if it's made only of wordlist words joined by
+    non-letters ("Cradle-unwound-Geology", "cradle unwound"), else None.
+    Needs at least two: one word is the single-word check's job.
+    """
+    parts = re.split(r"[^a-z]+", password.casefold())
+    found = [p for p in parts if p]
+    if len(found) < 2 or not all(w in words for w in found):
+        return None
+    return found
+
 
 def _strip_ends(text: str) -> str:
     """`text` without digits, symbols and spaces at either end: "Dragon2024!" -> "Dragon"."""
@@ -172,6 +192,7 @@ def weakness(password: str) -> str | None:
        capitals, digits or symbols at the ends, or look-alike characters:
        "P@ssw0rd", "Dragon2024!", "Barcelona1".
     3. A keyboard or alphabet run: "qwertyuiop", "Abcdefgh1".
+    3b. Only 2 to 4 wordlist words: "cradle-unwound-geology-stoic".
     4. The same chunk repeated: "aaaaaaaaaaaa", "abc123abc123".
     5. Too little estimated entropy (short, few kinds of characters).
 
@@ -195,10 +216,17 @@ def weakness(password: str) -> str | None:
             "it's a common password with small changes "
             "(capitals, digits, symbols or look-alike characters)"
         )
-    if variants & set(WORDS):
+    word_set = set(WORDS)
+    if variants & word_set:
         return "it's a single dictionary word with small changes"
     if any(_is_sequence(v) for v in variants):
         return "it's a keyboard or alphabet sequence"
+    words = _dictionary_words(password, word_set)
+    if words is not None and len(words) <= MAX_SHORT_PASSPHRASE_WORDS:
+        return (
+            f"it's only {len(words)} dictionary words "
+            f"({MIN_GOOD_PASSPHRASE_WORDS} or more random words are recommended)"
+        )
     unit = _repeated_unit(password.casefold())
     # Repeating a chunk adds almost nothing: judge the chunk alone.
     if unit is not None and _too_little_entropy(unit):
