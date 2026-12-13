@@ -14,7 +14,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Bernardo López" }]
 requires-python = ">=3.13"
 # Keep in sync with requirements.txt.
-dependencies = ["cryptography>=44.0.0"]
+dependencies = ["cryptography>=51.0.1"]
 
 [project.scripts]
 pg = "pwgen.cli:main"
