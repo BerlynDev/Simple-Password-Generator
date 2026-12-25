@@ -11,7 +11,7 @@ description = "A small, single-user encrypted password manager (CLI + Tkinter GU
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "Bernardo López" }]
+authors = [{ name = "BerlynDev" }]
 requires-python = ">=3.13"
 # Keep in sync with requirements.txt.
 dependencies = ["cryptography>=51.0.1"]
