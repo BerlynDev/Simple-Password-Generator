@@ -6,7 +6,7 @@ pytest>=9.2.0
 
 # Linters are pinned exactly: a new release can add rules and turn a
 # green build red without any code change. Bump these on purpose.
-ruff==0.17.7
-mypy==2.4.1
+ruff==0.17.8
+mypy==2.5.0
 # Independent KDBX reader: the tests open every KeePass export with it.
 pykeepass==4.2.0
